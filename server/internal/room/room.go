@@ -91,9 +91,19 @@ type actionEvent struct {
 	msg    ClientMessage
 }
 
+type RoomSummary struct {
+	ID      string `json:"id"`
+	Humans  int    `json:"humans"`
+	Total   int    `json:"total"`
+	Phase   string `json:"phase"`
+	MapName string `json:"mapName"`
+	Mode    string `json:"mode"`
+}
+
 // Room runs a dedicated 20Hz Bomber Party 3D loop on its own Goroutine.
 type Room struct {
 	ID           string
+	manager      *Manager
 	bomberGame   *fallingtiles.Game
 	phase        string
 	countdown    float64
@@ -107,9 +117,10 @@ type Room struct {
 	stop         chan struct{}
 }
 
-func NewRoom(id string) *Room {
+func NewRoom(id string, mgr *Manager) *Room {
 	r := &Room{
 		ID:         id,
+		manager:    mgr,
 		bomberGame: fallingtiles.New(),
 		phase:      PhaseLobby,
 		clients:    make(map[string]*Client),
@@ -166,7 +177,7 @@ func (r *Room) Run() {
 			}
 
 		case inp := <-r.inputs:
-			if r.phase == PhasePlaying || strings.HasPrefix(inp.Action, "emote:") {
+			if r.phase == PhasePlaying || r.phase == PhaseLobby || strings.HasPrefix(inp.Action, "emote:") {
 				r.bomberGame.HandleInput(inp)
 			}
 
@@ -185,6 +196,9 @@ func (r *Room) Run() {
 
 func (r *Room) tick() {
 	switch r.phase {
+	case PhaseLobby:
+		// Interactive 3D Social Hub: players can walk around, wave & chat in the lobby!
+		r.bomberGame.UpdateLobbyHub(TickDT)
 	case PhaseCountdown:
 		r.countdown -= TickDT
 		if r.countdown <= 0 {
@@ -194,8 +208,36 @@ func (r *Room) tick() {
 	case PhasePlaying:
 		if r.bomberGame.Update(TickDT) {
 			r.phase = PhaseRoundOver
+			r.recordLeaderboard()
 			log.Printf("[room:%s] Bomber round finished", r.ID)
 		}
+	}
+}
+
+func (r *Room) recordLeaderboard() {
+	if r.manager == nil || r.manager.Leaderboard == nil {
+		return
+	}
+	results := r.bomberGame.HumanResults()
+	for _, res := range results {
+		r.manager.Leaderboard.RecordMatch(res.Name, res.PetIdx, res.KO, res.Won)
+	}
+}
+
+func (r *Room) Summary() RoomSummary {
+	humans := 0
+	for _, pt := range r.participants {
+		if !pt.IsBot {
+			humans++
+		}
+	}
+	return RoomSummary{
+		ID:      r.ID,
+		Humans:  humans,
+		Total:   len(r.participants),
+		Phase:   r.phase,
+		MapName: r.bomberGame.ActiveMapName(),
+		Mode:    r.bomberGame.ActiveMode(),
 	}
 }
 
@@ -482,17 +524,32 @@ func (c *Client) writePump() {
 }
 
 type Manager struct {
-	mu    sync.RWMutex
-	rooms map[string]*Room
-	seq   int
-	rng   *rand.Rand
+	mu          sync.RWMutex
+	rooms       map[string]*Room
+	seq         int
+	rng         *rand.Rand
+	Leaderboard *Leaderboard
 }
 
 func NewManager() *Manager {
 	return &Manager{
-		rooms: make(map[string]*Room),
-		rng:   rand.New(rand.NewSource(time.Now().UnixNano())),
+		rooms:       make(map[string]*Room),
+		rng:         rand.New(rand.NewSource(time.Now().UnixNano())),
+		Leaderboard: NewLeaderboard("leaderboard.json"),
 	}
+}
+
+func (m *Manager) ListPublicRooms() []RoomSummary {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]RoomSummary, 0, len(m.rooms))
+	for _, r := range m.rooms {
+		s := r.Summary()
+		if s.Humans > 0 {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func (m *Manager) genCode() string {
@@ -521,7 +578,7 @@ func (m *Manager) GetOrCreate(roomID string) *Room {
 	if r, ok := m.rooms[clean]; ok {
 		return r
 	}
-	r := NewRoom(clean)
+	r := NewRoom(clean, m)
 	m.rooms[clean] = r
 	return r
 }

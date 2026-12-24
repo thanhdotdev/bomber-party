@@ -1,0 +1,18 @@
+{
+  "name": "Bomber Party 3D",
+  "short_name": "Bomber3D",
+  "description": "Đặt Bom Online 3D 8–16 Người • 7 Map Concept • Thú Cưỡi & Bộ Bom Nguyên Tố",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#0f172a",
+  "theme_color": "#0284c7",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

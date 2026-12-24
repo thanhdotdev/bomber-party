@@ -1,8 +1,9 @@
 export type BombElement = 'water' | 'fire' | 'ice' | 'lightning' | 'gold' | 'rainbow';
+export type TrailKind = 'none' | 'sparkle' | 'fire' | 'frost' | 'rainbow';
 
 export interface ShopItem {
   id: string;
-  category: 'bomb' | 'hat';
+  category: 'bomb' | 'trail' | 'hat';
   name: string;
   icon: string;
   desc: string;
@@ -14,14 +15,14 @@ export interface ShopItem {
 }
 
 export const SHOP_ITEMS: ShopItem[] = [
-  // Unified Elemental Bomb Sets (Vỏ Bom + Tia Nổ + Hạt VFX + Âm Thanh đồng bộ!)
+  // Unified Elemental Bomb Sets
   {
     id: 'bomb_water',
     category: 'bomb',
     name: 'Bóng Nước Cổ Điển',
     icon: '🫧',
     desc: 'Bóng nước trong suốt nảy đàn hồi',
-    blastLabel: 'Tia nước + Vũng nước',
+    blastLabel: 'Nổ bọt nước 3D',
     price: 0,
     value: 'water',
     previewColor: '#0284c7',
@@ -33,7 +34,7 @@ export const SHOP_ITEMS: ShopItem[] = [
     name: 'Bom Lửa Dung Nham',
     icon: '🔥',
     desc: 'Bom gang ngòi cháy bắn tia lửa',
-    blastLabel: 'Tia lửa xoáy + Vệt cháy',
+    blastLabel: 'Nổ mây lửa 3D',
     price: 0,
     value: 'fire',
     previewColor: '#ea580c',
@@ -45,7 +46,7 @@ export const SHOP_ITEMS: ShopItem[] = [
     name: 'Bom Băng Tuyết',
     icon: '❄️',
     desc: 'Tinh thể băng tỏa sương lạnh giá',
-    blastLabel: 'Gai băng + Mảnh pha lê',
+    blastLabel: 'Nổ gai băng 3D',
     price: 180,
     value: 'ice',
     previewColor: '#0ea5e9',
@@ -57,7 +58,7 @@ export const SHOP_ITEMS: ShopItem[] = [
     name: 'Bom Sấm Sét',
     icon: '⚡',
     desc: 'Cầu plasma xoay vòng điện năng',
-    blastLabel: 'Tia sét zic-zac + Chớp điện',
+    blastLabel: 'Nổ tia sét 3D',
     price: 260,
     value: 'lightning',
     previewColor: '#4f46e5',
@@ -69,7 +70,7 @@ export const SHOP_ITEMS: ShopItem[] = [
     name: 'Bom Hoàng Kim VIP',
     icon: '👑',
     desc: 'Vỏ vàng ròng hào quang lấp lánh',
-    blastLabel: 'Tia ánh kim + Pháo sao',
+    blastLabel: 'Nổ ánh kim & sao',
     price: 320,
     value: 'gold',
     previewColor: '#ca8a04',
@@ -81,11 +82,67 @@ export const SHOP_ITEMS: ShopItem[] = [
     name: 'Bom Cầu Vồng Party',
     icon: '🌈',
     desc: 'Đổi màu 7 sắc RGB siêu mượt',
-    blastLabel: 'Tia cầu vồng + Confetti',
+    blastLabel: 'Nổ mây cầu vồng',
     price: 450,
     value: 'rainbow',
     previewColor: '#db2777',
     accentColor: '#a855f7',
+  },
+
+  // Footstep Trails (Vệt Chạy 3D)
+  {
+    id: 'trail_none',
+    category: 'trail',
+    name: 'Bụi Nhẹ Mặc Định',
+    icon: '💨',
+    desc: 'Hạt bụi trắng nhẹ khi chạy',
+    price: 0,
+    value: 'none',
+    previewColor: '#64748b',
+  },
+  {
+    id: 'trail_sparkle',
+    category: 'trail',
+    name: 'Vệt Sao Vàng',
+    icon: '⭐',
+    desc: 'Tỏa sao vàng lấp lánh sau chân',
+    price: 150,
+    value: 'sparkle',
+    previewColor: '#eab308',
+    accentColor: '#fef08a',
+  },
+  {
+    id: 'trail_fire',
+    category: 'trail',
+    name: 'Vệt Chân Lửa',
+    icon: '🔥',
+    desc: 'Bùng tàn lửa cam rực mỗi bước chạy',
+    price: 200,
+    value: 'fire',
+    previewColor: '#ea580c',
+    accentColor: '#fb923c',
+  },
+  {
+    id: 'trail_frost',
+    category: 'trail',
+    name: 'Vệt Băng Tuyết',
+    icon: '❄️',
+    desc: 'Rải tinh thể băng xanh mát mắt',
+    price: 200,
+    value: 'frost',
+    previewColor: '#0284c7',
+    accentColor: '#bae6fd',
+  },
+  {
+    id: 'trail_rainbow',
+    category: 'trail',
+    name: 'Vệt Cầu Vồng RGB',
+    icon: '🌈',
+    desc: 'Rải vệt màu cầu vồng cực nổi bật',
+    price: 300,
+    value: 'rainbow',
+    previewColor: '#ec4899',
+    accentColor: '#38bdf8',
   },
 
   // Rare Accessories (hatIdx 4 & 5)
@@ -116,11 +173,13 @@ export interface PlayerWallet {
   owned: string[];
   equippedBomb: BombElement;
   equippedFire: BombElement;
+  equippedTrail: TrailKind;
   equippedHat: number;
 }
 
 const STORAGE_KEY = 'bomber_party_3d_wallet_v1';
 const VALID_ELEMENTS: BombElement[] = ['water', 'fire', 'ice', 'lightning', 'gold', 'rainbow'];
+const VALID_TRAILS: TrailKind[] = ['none', 'sparkle', 'fire', 'frost', 'rainbow'];
 
 function normalizeElement(raw: unknown): BombElement {
   if (typeof raw === 'string') {
@@ -141,26 +200,29 @@ export function loadWallet(): PlayerWallet {
       const ownedSet = new Set<string>(Array.isArray(parsed.owned) ? parsed.owned : []);
       ownedSet.add('bomb_water');
       ownedSet.add('bomb_fire');
-      // Migrate legacy purchases smoothly
+      ownedSet.add('trail_none');
       if (ownedSet.has('fire_blue')) ownedSet.add('bomb_water');
       if (ownedSet.has('fire_purple')) ownedSet.add('bomb_lightning');
       if (ownedSet.has('fire_emerald')) ownedSet.add('bomb_ice');
 
       const el = parsed.equippedBomb ? normalizeElement(parsed.equippedBomb) : 'water';
+      const trail = VALID_TRAILS.includes(parsed.equippedTrail) ? parsed.equippedTrail : 'none';
       return {
         coins: typeof parsed.coins === 'number' ? parsed.coins : 350,
         owned: Array.from(ownedSet),
         equippedBomb: el,
         equippedFire: el,
+        equippedTrail: trail,
         equippedHat: typeof parsed.equippedHat === 'number' ? parsed.equippedHat : 0,
       };
     }
   } catch (_) {}
   return {
     coins: 350,
-    owned: ['bomb_water', 'bomb_fire'],
+    owned: ['bomb_water', 'bomb_fire', 'trail_none'],
     equippedBomb: 'water',
     equippedFire: 'water',
+    equippedTrail: 'none',
     equippedHat: 0,
   };
 }

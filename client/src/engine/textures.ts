@@ -126,6 +126,9 @@ export function getItemTexture(type: string) {
     THROW:  { ic: '🥊', bg: '#db2777', bd: '#f9a8d4' },
     PIERCE: { ic: '💥', bg: '#7e22ce', bd: '#d8b4fe' },
     NEEDLE: { ic: '📌', bg: '#b45309', bd: '#fde047' },
+    MOUNT_TURTLE: { ic: '🐢', bg: '#15803d', bd: '#86efac' },
+    MOUNT_UFO:    { ic: '🛸', bg: '#0284c7', bd: '#67e8f9' },
+    MOUNT_OWL:    { ic: '🦉', bg: '#a16207', bd: '#fef08a' },
   };
   const m = meta[type] || { ic: '⭐', bg: '#475569', bd: '#cbd5e1' };
   const tex = makeCanvasTex(128, (ctx, s) => {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"log"
 	"net/http"
 	"os"
@@ -22,6 +23,8 @@ var upgrader = websocket.Upgrader{
 
 func findWebDir() string {
 	candidates := []string{
+		filepath.Join("..", "client", "dist"),
+		filepath.Join("client", "dist"),
 		"web",
 		filepath.Join("..", "web"),
 		filepath.Join("..", "..", "web"),
@@ -61,6 +64,20 @@ func main() {
 		}
 		rm := manager.GetOrCreate(roomID)
 		rm.ServeClient(conn, playerID, name)
+	})
+
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+	mux.HandleFunc("/api/rooms", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(manager.ListPublicRooms())
+	})
+	mux.HandleFunc("/api/leaderboard", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(manager.Leaderboard.Top(15))
 	})
 
 	mux.Handle("/", http.FileServer(http.Dir(webDir)))

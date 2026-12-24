@@ -5,7 +5,7 @@ import { LobbyModal } from './components/LobbyModal';
 import { GameHUD } from './components/GameHUD';
 import { Top3Modal } from './components/Top3Modal';
 import { ShopModal } from './components/ShopModal';
-import { loadWallet, saveWallet, PlayerWallet, ShopItem, BombElement } from './store/shop';
+import { loadWallet, saveWallet, PlayerWallet, ShopItem, BombElement, TrailKind } from './store/shop';
 
 const INITIAL_HUD: HudSnapshot = {
   connected: false, myId: null, roomId: '', phase: 'lobby', mode: 'solo',
@@ -70,6 +70,17 @@ export default function App() {
     };
   }, []);
 
+  // Keep Live 3D Showcase Podium, Footstep Trail & Lobby Map synced!
+  useEffect(() => {
+    engineRef.current?.setMyTrail(wallet.equippedTrail);
+    engineRef.current?.setLobbyPreview({
+      petIdx,
+      hatIdx: wallet.equippedHat,
+      bombSkin: wallet.equippedBomb,
+      mapId,
+    });
+  }, [petIdx, wallet.equippedHat, wallet.equippedBomb, wallet.equippedTrail, mapId, hud.phase]);
+
   const syncCosmetics = (color: number, hat: number, bombSkin: string, fireSkin: string) => {
     engineRef.current?.sendWS({ type: 'set_cosmetic', color, hat, bombSkin, fireSkin });
   };
@@ -92,12 +103,14 @@ export default function App() {
     const owned = item.price === 0 || wallet.owned.includes(item.id);
     if (!owned && wallet.coins < item.price) return;
     const nextBomb = item.category === 'bomb' ? (String(item.value) as BombElement) : wallet.equippedBomb;
+    const nextTrail = item.category === 'trail' ? (String(item.value) as TrailKind) : wallet.equippedTrail;
     const nextW: PlayerWallet = {
       ...wallet,
       coins: owned ? wallet.coins : wallet.coins - item.price,
       owned: owned ? wallet.owned : [...wallet.owned, item.id],
       equippedBomb: nextBomb,
       equippedFire: nextBomb,
+      equippedTrail: nextTrail,
       equippedHat: item.category === 'hat' ? Number(item.value) : wallet.equippedHat,
     };
     setWallet(nextW);
@@ -180,7 +193,10 @@ export default function App() {
             bots={bots}
             setBots={setBots}
             coins={wallet.coins}
+            equippedBomb={wallet.equippedBomb}
             onOpenShop={() => setShopOpen(true)}
+            onEmote={(k) => engineRef.current?.sendEmote(k)}
+            onToggleHubRoam={(v) => engineRef.current?.setHubFreeRoam(v)}
             onCopyLink={() => {
               if (navigator.clipboard) navigator.clipboard.writeText(window.location.href).catch(() => {});
               engineRef.current?.emitPopup(`📋 Đã copy link phòng ${hud.roomId}!`, 'go', 1500);

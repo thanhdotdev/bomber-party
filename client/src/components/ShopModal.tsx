@@ -10,11 +10,12 @@ interface ShopModalProps {
 }
 
 export const ShopModal: React.FC<ShopModalProps> = ({ wallet, onBuyOrEquip, onClose }) => {
-  const [tab, setTab] = useState<'bomb' | 'hat'>('bomb');
+  const [tab, setTab] = useState<'bomb' | 'trail' | 'hat'>('bomb');
   const items = SHOP_ITEMS.filter((i) => i.category === tab);
 
   const isEquipped = (it: ShopItem) => {
     if (it.category === 'bomb') return wallet.equippedBomb === it.value;
+    if (it.category === 'trail') return wallet.equippedTrail === it.value;
     return wallet.equippedHat === it.value;
   };
 
@@ -50,10 +51,11 @@ export const ShopModal: React.FC<ShopModalProps> = ({ wallet, onBuyOrEquip, onCl
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-1.5 mb-4">
+        <div className="grid grid-cols-3 gap-1.5 mb-4">
           {[
-            { id: 'bomb' as const, label: '🫧 Bộ Bom & Tia Nổ' },
-            { id: 'hat' as const,  label: '👑 Phụ Kiện 3D' },
+            { id: 'bomb' as const,  label: '🫧 Bộ Bom' },
+            { id: 'trail' as const, label: '✨ Vệt Chạy' },
+            { id: 'hat' as const,   label: '👑 Phụ Kiện' },
           ].map((t) => (
             <button
               key={t.id}

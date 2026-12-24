@@ -35,16 +35,19 @@ const (
 	TileSudden uint8 = 3 // Sudden Death falling steel block
 )
 
-// Power-up types (8 classic Boom Online items!)
+// Power-up types (8 classic Boom Online items + 3 iconic 3D Mounts!)
 const (
-	ItemBomb   = "BOMB"
-	ItemFire   = "FIRE"
-	ItemSpeed  = "SPEED"
-	ItemKick   = "KICK"
-	ItemShield = "SHIELD"
-	ItemThrow  = "THROW"
-	ItemPierce = "PIERCE"
-	ItemNeedle = "NEEDLE"
+	ItemBomb        = "BOMB"
+	ItemFire        = "FIRE"
+	ItemSpeed       = "SPEED"
+	ItemKick        = "KICK"
+	ItemShield      = "SHIELD"
+	ItemThrow       = "THROW"
+	ItemPierce      = "PIERCE"
+	ItemNeedle      = "NEEDLE"
+	ItemMountTurtle = "MOUNT_TURTLE"
+	ItemMountUFO    = "MOUNT_UFO"
+	ItemMountOwl    = "MOUNT_OWL"
 )
 
 // Map template IDs (7 creative interactive maps!)
@@ -82,10 +85,16 @@ type MapFeature struct {
 }
 
 var emoteMap = map[string]string{
-	"1": "😂",
-	"2": "😈",
-	"3": "💀",
-	"4": "👋",
+	"1":  "😂",
+	"2":  "😈",
+	"3":  "💀",
+	"4":  "👋",
+	"c1": "🆘 Cứu tui!",
+	"c2": "🔥 Xông lên!",
+	"c3": "⚠️ Cẩn thận!",
+	"c4": "👏 GG!",
+	"c5": "🏃 Chạy ngay!",
+	"c6": "💚 Cảm ơn!",
 }
 
 type TileGrid []uint8
@@ -199,8 +208,10 @@ type playerEntity struct {
 	dirX         float64
 	dirY         float64
 	bombQueued   bool
+	bombBufferT  float64
 	throwQueued  bool
 	needleQueued bool
+	mount        string // "", "turtle", "ufo", "owl"
 	alive        bool
 	trappedT     float64 // >0 when trapped inside a Boom Online water bubble!
 	trappedBy    string
@@ -250,6 +261,7 @@ type PlayerState struct {
 	CanThrow bool    `json:"th,omitempty"`
 	Shield   bool    `json:"sh,omitempty"`
 	Pierce   bool    `json:"pr,omitempty"`
+	Mount    string  `json:"mt,omitempty"`
 	Invuln   bool    `json:"iv,omitempty"`
 	PickMsg  string  `json:"pm,omitempty"`
 	KO       int     `json:"ko,omitempty"`
@@ -1260,16 +1272,91 @@ func (g *Game) igniteTile(gx, gy int, ownerID string, ownerTeam int, fireSkin st
 	}
 }
 
+type HumanResult struct {
+	Name   string
+	PetIdx int
+	KO     int
+	Won    bool
+}
+
+func (g *Game) ActiveMapName() string {
+	if name, ok := mapNames[g.activeMap]; ok {
+		return name
+	}
+	return mapNames[MapClassic]
+}
+
+func (g *Game) ActiveMode() string {
+	return g.gameMode
+}
+
+func (g *Game) HumanResults() []HumanResult {
+	out := make([]HumanResult, 0)
+	for _, id := range g.playerOrder {
+		p := g.players[id]
+		if p == nil || p.isBot {
+			continue
+		}
+		won := false
+		if g.gameMode == "team" || g.gameMode == "boss" {
+			won = g.winnerTeam >= 0 && p.team == g.winnerTeam
+		} else {
+			won = p.alive
+		}
+		out = append(out, HumanResult{
+			Name:   p.name,
+			PetIdx: p.colorIdx,
+			KO:     p.kos,
+			Won:    won,
+		})
+	}
+	return out
+}
+
+// UpdateLobbyHub lets players walk around, wave & quick-chat freely in the 3D Social Hub!
+func (g *Game) UpdateLobbyHub(dt float64) {
+	for _, id := range g.playerOrder {
+		p := g.players[id]
+		if p == nil || !p.alive || p.isBot {
+			continue
+		}
+		if p.emoteTimer > 0 {
+			p.emoteTimer = math.Max(0, p.emoteTimer-dt)
+			if p.emoteTimer <= 0 {
+				p.emote = ""
+			}
+		}
+		p.bombQueued = false
+		p.throwQueued = false
+		p.needleQueued = false
+		mx, my := p.dirX, p.dirY
+		mag := math.Hypot(mx, my)
+		if mag > 0.01 {
+			mx /= mag
+			my /= mag
+			p.faceX = mx
+			p.faceY = my
+			g.moveWithCornerSlide(p, mx*BaseMoveSpeed*dt, my*BaseMoveSpeed*dt)
+		}
+	}
+}
+
 func (g *Game) maybeSpawnItem(gx, gy int) {
-	dropRate := 0.42
+	dropRate := 0.44
 	if g.activeMap == MapIce {
 		dropRate = 0.56
 	}
 	if g.rng.Float64() > dropRate {
 		return
 	}
-	kinds := []string{ItemBomb, ItemFire, ItemSpeed, ItemKick, ItemShield, ItemThrow, ItemPierce, ItemNeedle}
-	weights := []float64{0.21, 0.21, 0.15, 0.10, 0.08, 0.09, 0.07, 0.09}
+	kinds := []string{
+		ItemBomb, ItemFire, ItemSpeed, ItemKick, ItemShield, ItemThrow, ItemPierce, ItemNeedle,
+		ItemMountTurtle, ItemMountUFO, ItemMountOwl,
+	}
+	weights := []float64{
+		0.19, 0.19, 0.13, 0.09, 0.07, 0.08, 0.06, 0.08,
+		0.04, 0.035, 0.035,
+	}
 	r := g.rng.Float64()
 	chosen := ItemBomb
 	acc := 0.0
@@ -1385,8 +1472,12 @@ func (g *Game) isTileBlockedFor(p *playerEntity, gx, gy int, kickDirX, kickDirY 
 	if gx < 0 || gx >= GridSize || gy < 0 || gy >= GridSize {
 		return true
 	}
-	if g.grid[gy*GridSize+gx] != TileFloor {
-		return true
+	t := g.grid[gy*GridSize+gx]
+	if t != TileFloor {
+		// 🛸 UFO Mount can fly right OVER destructible crates!
+		if !(p.mount == "ufo" && t == TileCrate) {
+			return true
+		}
 	}
 	for _, b := range g.bombs {
 		if int(math.Floor(b.x)) == gx && int(math.Floor(b.y)) == gy {
@@ -1422,11 +1513,22 @@ func (g *Game) moveWithCornerSlide(p *playerEntity, dx, dy float64) {
 		if !topBlk && !botBlk {
 			p.x = nx
 		} else if topBlk && !botBlk {
-			// Nudge smoothly downward around corner!
-			p.y += math.Abs(dx) * 0.85
+			// Pro Corner-Slide: smoothly align toward open lane center (zero overshoot/jitter!)
+			targetY := float64(botY) + 0.5
+			step := math.Abs(dx) * 1.15
+			if p.y+step >= targetY {
+				p.y = targetY
+			} else {
+				p.y += step
+			}
 		} else if !topBlk && botBlk {
-			// Nudge smoothly upward around corner!
-			p.y -= math.Abs(dx) * 0.85
+			targetY := float64(topY) + 0.5
+			step := math.Abs(dx) * 1.15
+			if p.y-step <= targetY {
+				p.y = targetY
+			} else {
+				p.y -= step
+			}
 		}
 	}
 
@@ -1445,9 +1547,21 @@ func (g *Game) moveWithCornerSlide(p *playerEntity, dx, dy float64) {
 		if !leftBlk && !rightBlk {
 			p.y = ny
 		} else if leftBlk && !rightBlk {
-			p.x += math.Abs(dy) * 0.85
+			targetX := float64(rightX) + 0.5
+			step := math.Abs(dy) * 1.15
+			if p.x+step >= targetX {
+				p.x = targetX
+			} else {
+				p.x += step
+			}
 		} else if !leftBlk && rightBlk {
-			p.x -= math.Abs(dy) * 0.85
+			targetX := float64(leftX) + 0.5
+			step := math.Abs(dy) * 1.15
+			if p.x-step <= targetX {
+				p.x = targetX
+			} else {
+				p.x -= step
+			}
 		}
 	}
 }
@@ -1513,7 +1627,16 @@ func (g *Game) updatePlayers(dt float64) {
 
 		if p.bombQueued {
 			p.bombQueued = false
+			p.bombBufferT = 0.14 // 140ms Pro Input Buffer!
+		}
+		if p.bombBufferT > 0 {
+			before := len(g.bombs)
 			g.placeBomb(p)
+			if len(g.bombs) > before {
+				p.bombBufferT = 0
+			} else {
+				p.bombBufferT = math.Max(0, p.bombBufferT-dt)
+			}
 		}
 		if p.throwQueued {
 			p.throwQueued = false
@@ -1532,6 +1655,13 @@ func (g *Game) updatePlayers(dt float64) {
 		}
 
 		spd := math.Min(MaxMoveSpeed, BaseMoveSpeed+float64(p.speedLevel-1)*SpeedPerPickup)
+		if p.mount == "turtle" {
+			spd = math.Max(3.6, spd-0.4)
+		} else if p.mount == "ufo" {
+			spd = math.Min(MaxMoveSpeed+0.6, spd+0.8)
+		} else if p.mount == "owl" {
+			spd = math.Min(MaxMoveSpeed+1.2, spd+1.5)
+		}
 		if p.boostT > 0 {
 			spd *= 1.38
 		}
@@ -1666,6 +1796,15 @@ func (g *Game) updateItems() {
 						p.needles++
 					}
 					p.lastPickup = "📌 +1 KIM CHÍCH (Q)!"
+				case ItemMountTurtle:
+					p.mount = "turtle"
+					p.lastPickup = "🐢 CƯỠI RÙA GIÁP!"
+				case ItemMountUFO:
+					p.mount = "ufo"
+					p.lastPickup = "🛸 ĐĨA BAY UFO (BAY QUA THÙNG)!"
+				case ItemMountOwl:
+					p.mount = "owl"
+					p.lastPickup = "🦉 CÚ SIÊU TỐC!"
 				}
 				p.pickupPopT = 1.6
 				g.pickupSeq++
@@ -1710,6 +1849,15 @@ func (g *Game) checkFireEliminations() {
 			if fc.timer > 0 {
 				// No friendly fire in Team or Boss Co-op mode!
 				if (g.gameMode == "team" || g.gameMode == "boss") && !fc.isBoss && fc.ownerID != p.id && fc.ownerTeam == p.team && p.team >= 0 {
+					continue
+				}
+				if p.mount != "" {
+					// 🐢/🛸/🦉 Mount absorbs 1 blast hit (classic Boom Online dismount)!
+					p.mount = ""
+					p.invulnT = 1.6
+					p.lastPickup = "💥 THÚ CƯỠI ĐỠ ĐÒN!"
+					p.pickupPopT = 1.5
+					g.shieldSeq++
 					continue
 				}
 				if p.hasShield {
@@ -2044,6 +2192,7 @@ func (g *Game) GetState() any {
 			CanThrow: p.canThrow,
 			Shield:   p.hasShield,
 			Pierce:   p.pierceBomb,
+			Mount:    p.mount,
 			Invuln:   p.invulnT > 0,
 			PickMsg:  p.lastPickup,
 			KO:       p.kos,

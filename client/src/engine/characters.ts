@@ -20,6 +20,9 @@ export interface PetView {
   marker: THREE.Mesh | null;
   shieldDome: THREE.Mesh;
   bubbleMesh: THREE.Group;
+  mountGrp: THREE.Group;
+  mountKind: string;
+  spawnDropY: number;
   wasTrapped: boolean;
   dustT: number;
   tagEl: HTMLDivElement;
@@ -290,6 +293,9 @@ export function createPetCharacter3D(p: any, isMe: boolean, scene: THREE.Scene, 
   }
   bubbleGrp.position.y = 0.78; bubbleGrp.visible = false;
   root.add(bubbleGrp);
+
+  const mountGrp = new THREE.Group();
+  root.add(mountGrp);
   scene.add(root);
 
   const tagEl = document.createElement('div');
@@ -304,7 +310,65 @@ export function createPetCharacter3D(p: any, isMe: boolean, scene: THREE.Scene, 
 
   return {
     root, bodyGrp, headGrp, eyesGrp, earGrp, tailGrp, armL, armR, footL, footR,
-    marker, shieldDome, bubbleMesh: bubbleGrp, wasTrapped: false, dustT: 0, tagEl, emEl, nameEl,
+    marker, shieldDome, bubbleMesh: bubbleGrp, mountGrp, mountKind: '', spawnDropY: 0,
+    wasTrapped: false, dustT: 0, tagEl, emEl, nameEl,
     species, accIdx, team: p.tm, seed: Math.random() * 10,
   };
+}
+
+/** Builds adorable 3D Boom Online Mounts (🐢 Turtle, 🛸 UFO, 🦉 Owl) under a Pet! */
+export function setPetMount3D(pv: PetView, kind: string) {
+  if (pv.mountKind === kind) return;
+  pv.mountKind = kind;
+  while (pv.mountGrp.children.length > 0) pv.mountGrp.remove(pv.mountGrp.children[0]);
+  if (!kind) return;
+
+  if (kind === 'turtle') {
+    const shell = new THREE.Mesh(
+      new THREE.SphereGeometry(0.46, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.6),
+      new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.45 }),
+    );
+    shell.position.y = 0.14; shell.scale.set(1.05, 0.82, 1.2); shell.castShadow = true;
+    const rim = new THREE.Mesh(
+      new THREE.TorusGeometry(0.46, 0.06, 8, 18),
+      new THREE.MeshStandardMaterial({ color: 0xfde047, roughness: 0.5 }),
+    );
+    rim.rotation.x = Math.PI / 2; rim.position.y = 0.16; rim.scale.set(1.02, 1.15, 1);
+    const head = new THREE.Mesh(
+      new THREE.SphereGeometry(0.18, 10, 8),
+      new THREE.MeshStandardMaterial({ color: 0x4ade80, roughness: 0.5 }),
+    );
+    head.position.set(0, 0.24, 0.54);
+    pv.mountGrp.add(shell, rim, head);
+  } else if (kind === 'ufo') {
+    const saucer = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.58, 0.48, 0.18, 20),
+      new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.22, metalness: 0.65 }),
+    );
+    saucer.position.y = 0.34; saucer.castShadow = true;
+    const neon = new THREE.Mesh(
+      new THREE.TorusGeometry(0.56, 0.05, 8, 24),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
+    );
+    neon.rotation.x = Math.PI / 2; neon.position.y = 0.34;
+    const beam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.28, 0.45, 0.32, 14, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0x67e8f9, transparent: true, opacity: 0.35, side: THREE.DoubleSide }),
+    );
+    beam.position.y = 0.16;
+    pv.mountGrp.add(saucer, neon, beam);
+  } else if (kind === 'owl') {
+    const body = new THREE.Mesh(
+      new THREE.SphereGeometry(0.36, 12, 10),
+      new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.55 }),
+    );
+    body.position.y = 0.34; body.scale.set(1.05, 0.85, 1.25); body.castShadow = true;
+    const wingGeo = new THREE.BoxGeometry(0.55, 0.08, 0.34);
+    const wingMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.55 });
+    const wL = new THREE.Mesh(wingGeo, wingMat); wL.position.set(-0.48, 0.38, 0); wL.userData.wing = -1;
+    const wR = new THREE.Mesh(wingGeo, wingMat); wR.position.set(0.48, 0.38, 0); wR.userData.wing = 1;
+    const beak = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.16, 6), new THREE.MeshStandardMaterial({ color: 0xf59e0b }));
+    beak.rotation.x = Math.PI / 2; beak.position.set(0, 0.36, 0.48);
+    pv.mountGrp.add(body, wL, wR, beak);
+  }
 }
