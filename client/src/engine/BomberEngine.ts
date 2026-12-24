@@ -164,6 +164,8 @@ export class BomberEngine {
   private showcasePet: PetView | null = null;
   private showcaseBomb: BombView | null = null;
   private showcaseSig = '';
+  private waitingMemberViews = new Map<string, { pv: PetView; ped: THREE.Mesh; sig: string }>();
+  private knownMemberIds = new Set<string>();
   private boomLight: THREE.PointLight;
 
   private matFloorA = new THREE.MeshStandardMaterial({ color: 0xf2e2c4, roughness: 0.62, metalness: 0 });
@@ -237,7 +239,7 @@ export class BomberEngine {
   private hubFreeRoam = false;
   private lastFeatureSig = '';
   private popupSeq = 0;
-  private shakeMag = 0;
+  private wasWaitingStage: boolean | null = null;
 
   private keys: Record<string, boolean> = {};
   private joy = { dx: 0, dy: 0 };
@@ -530,7 +532,11 @@ export class BomberEngine {
           if (msg.hostId) this.hostId = msg.hostId;
           if (msg.selectedMap) this.selectedMap = msg.selectedMap;
           if (msg.roomId) this.setRoomId(msg.roomId);
-          if (msg.members) this.members = msg.members;
+          if (msg.members) {
+            this.members = msg.members;
+            this.knownMemberIds = new Set(this.members.filter((m) => !m.isBot).map((m) => m.id));
+            this.syncWaitingRoomMembers();
+          }
           this.pushHud();
         } else if (msg.type === 'state') {
           const prevPhase = this.phase;
@@ -540,7 +546,10 @@ export class BomberEngine {
           if (msg.hostId !== undefined) this.hostId = msg.hostId;
           if (msg.selectedMap) this.selectedMap = msg.selectedMap;
           if (msg.roomId) this.setRoomId(msg.roomId);
-          if (msg.members) this.members = msg.members;
+          if (msg.members) {
+            this.members = msg.members;
+            this.syncWaitingRoomMembers();
+          }
           this.processStateEvents(prevPhase);
           this.pushHud();
         } else if (msg.type === 'notice') {
@@ -578,30 +587,90 @@ export class BomberEngine {
   }
 
   private buildLobbyShowcasePodium() {
-    // Sleek circular 3D Showcase Podium floating in the center of the arena during Lobby!
-    const base = new THREE.Mesh(
-      new THREE.CylinderGeometry(2.05, 2.35, 0.45, 32),
-      new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.28, metalness: 0.1 }),
+    // Dedicated 3D Battle Royale Studio Stage (replaces the game map background while in Lobby!)
+    const stageDeck = new THREE.Mesh(
+      new THREE.CylinderGeometry(11.2, 12.0, 0.55, 48),
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.42, metalness: 0.28 }),
     );
-    base.position.y = 1.05;
+    stageDeck.position.set(0, 0.58, -0.5);
+    stageDeck.receiveShadow = true;
+
+    const stageOuterRim = new THREE.Mesh(
+      new THREE.TorusGeometry(11.25, 0.09, 10, 64),
+      new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.85, roughness: 0.2 }),
+    );
+    stageOuterRim.rotation.x = Math.PI / 2;
+    stageOuterRim.position.set(0, 0.87, -0.5);
+
+    const stageMidRing = new THREE.Mesh(
+      new THREE.RingGeometry(5.55, 5.75, 48),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.35, side: THREE.DoubleSide }),
+    );
+    stageMidRing.rotation.x = -Math.PI / 2;
+    stageMidRing.position.set(0, 0.87, -0.5);
+
+    // Curved Stage Backdrop Truss Arch & Vertical Light Pillars
+    const archMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.35, metalness: 0.55 });
+    const stageArch = new THREE.Mesh(new THREE.TorusGeometry(7.2, 0.16, 10, 48, Math.PI), archMat);
+    stageArch.position.set(0, 0.85, -5.2);
+
+    const archGlow = new THREE.Mesh(
+      new THREE.TorusGeometry(6.95, 0.05, 8, 48, Math.PI),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.8 }),
+    );
+    archGlow.position.set(0, 0.85, -5.12);
+
+    const pillarGeo = new THREE.BoxGeometry(0.42, 6.2, 0.42);
+    const stripGeo = new THREE.BoxGeometry(0.12, 5.4, 0.08);
+    const pillarMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4, metalness: 0.4 });
+    const stripCyan = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    const stripAmber = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+    const pillarPositions = [
+      [-6.6, -4.4, false],
+      [-4.2, -5.3, true],
+      [-1.8, -5.8, false],
+      [1.8, -5.8, false],
+      [4.2, -5.3, true],
+      [6.6, -4.4, false],
+    ] as const;
+    for (const [px, pz, isAmber] of pillarPositions) {
+      const pil = new THREE.Mesh(pillarGeo, pillarMat);
+      pil.position.set(px, 3.95, pz);
+      const strip = new THREE.Mesh(stripGeo, isAmber ? stripAmber : stripCyan);
+      strip.position.set(px, 3.95, pz + 0.22);
+      this.lobbyShowcase.add(pil, strip);
+    }
+
+    // Center Battle Royale Hero Podium!
+    const base = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.75, 2.05, 0.42, 36),
+      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.28, metalness: 0.35 }),
+    );
+    base.position.set(0, 1.05, 0.7);
     base.receiveShadow = true;
     base.castShadow = true;
 
     const rim = new THREE.Mesh(
-      new THREE.TorusGeometry(2.12, 0.09, 10, 36),
-      new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.55, roughness: 0.2 }),
+      new THREE.TorusGeometry(1.82, 0.08, 10, 40),
+      new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.8, roughness: 0.2 }),
     );
     rim.rotation.x = Math.PI / 2;
-    rim.position.y = 1.28;
+    rim.position.set(0, 1.26, 0.7);
 
     const innerRing = new THREE.Mesh(
-      new THREE.RingGeometry(1.35, 1.55, 32),
-      new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.75, side: THREE.DoubleSide }),
+      new THREE.RingGeometry(1.15, 1.32, 32),
+      new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.85, side: THREE.DoubleSide }),
     );
     innerRing.rotation.x = -Math.PI / 2;
-    innerRing.position.y = 1.29;
+    innerRing.position.set(0, 1.27, 0.7);
 
-    this.lobbyShowcase.add(base, rim, innerRing);
+    // Stage Studio Accent Lights
+    const keyLeft = new THREE.PointLight(0x38bdf8, 3.2, 20);
+    keyLeft.position.set(-5.0, 5.2, 3.5);
+    const keyRight = new THREE.PointLight(0xf59e0b, 2.4, 20);
+    keyRight.position.set(5.0, 4.8, 3.0);
+
+    this.lobbyShowcase.add(stageDeck, stageOuterRim, stageMidRing, stageArch, archGlow, base, rim, innerRing, keyLeft, keyRight);
   }
 
   setLobbyPreview(cfg: { petIdx: number; hatIdx: number; bombSkin: string; mapId: string }) {
@@ -624,31 +693,128 @@ export class BomberEngine {
       this.showcaseBomb = null;
     }
 
-    // Spawn large 3D preview pet on the podium!
-    const dummyLayer = document.createElement('div');
+    // Spawn center Battle Royale hero pet on the main podium!
     const pv = createPetCharacter3D(
-      { i: 'preview', n: '', c: cfg.petIdx, ht: cfg.hatIdx, tm: -1 },
-      false,
+      { i: 'preview', n: this.playerName || 'Bạn', c: cfg.petIdx, ht: cfg.hatIdx, tm: -1 },
+      true,
       this.lobbyShowcase as unknown as THREE.Scene,
-      dummyLayer,
+      this.labelsLayer,
     );
-    pv.tagEl.remove();
-    pv.root.position.set(-0.55, 1.28, 0.15);
-    pv.root.scale.setScalar(1.65);
+    pv.root.position.set(0, 1.26, 0.7);
+    pv.root.scale.setScalar(1.75);
     this.showcasePet = pv;
 
-    // Spawn equipped 3D elemental bomb beside the pet!
+    // Spawn equipped 3D elemental bomb beside the hero's right foot!
     const bv = createElementalBomb3D(
       { sk: cfg.bombSkin, pr: false, x: 0, y: 0 },
+      1.18,
       0.95,
-      0.25,
       this.matWallCap,
       this.matBombShadow,
     );
-    bv.grp.position.set(0.95, 1.28, 0.25);
-    bv.grp.scale.setScalar(1.45);
+    bv.grp.position.set(1.18, 1.26, 0.95);
+    bv.grp.scale.setScalar(1.25);
     this.lobbyShowcase.add(bv.grp);
     this.showcaseBomb = bv;
+    this.syncWaitingRoomMembers();
+  }
+
+  private syncWaitingRoomMembers() {
+    const humans = this.members.filter((m) => !m.isBot);
+    // Emit join notification for newly arrived members in Lobby
+    if (this.phase === 'lobby' && this.knownMemberIds.size > 0) {
+      for (const m of humans) {
+        if (m.id !== this.myId && !this.knownMemberIds.has(m.id)) {
+          this.emitPopup(`👋 ${m.name} đã vào phòng chờ!`, 'go', 1800);
+        }
+      }
+    }
+    this.knownMemberIds = new Set(humans.map((m) => m.id));
+
+    // Update own showcase nametag if name changed
+    if (this.showcasePet) {
+      const meMem = humans.find((m) => m.id === this.myId);
+      const displayName = meMem?.name || this.playerName || 'Bạn';
+      const crown = this.hostId && this.hostId === this.myId ? '👑 ' : '';
+      this.showcasePet.nameEl.textContent = `${crown}${displayName} (Bạn)`;
+    }
+
+    const others = humans.filter((m) => m.id !== this.myId);
+    const activeIds = new Set(others.map((m) => m.id));
+
+    // Remove members who left
+    for (const [id, entry] of this.waitingMemberViews.entries()) {
+      if (!activeIds.has(id)) {
+        this.lobbyShowcase.remove(entry.pv.root);
+        this.lobbyShowcase.remove(entry.ped);
+        disposeObject3D(entry.pv.root, this.sharedGeos, this.sharedMats);
+        disposeObject3D(entry.ped, this.sharedGeos, this.sharedMats);
+        entry.pv.tagEl.remove();
+        this.waitingMemberViews.delete(id);
+      }
+    }
+
+    // Arrange other waiting room members in a classic Battle Royale V-Formation!
+    others.forEach((m, idx) => {
+      let px = 0;
+      let pz = -0.35;
+      if (idx < 4) {
+        const pair = Math.floor(idx / 2) + 1; // 1 = inner wing, 2 = outer wing
+        const side = idx % 2 === 0 ? -1 : 1;  // left first, then right
+        px = side * (pair === 1 ? 2.35 : 4.35);
+        pz = pair === 1 ? -0.25 : -1.15;
+      } else {
+        const backIdx = idx - 4;
+        const row = Math.floor(backIdx / 5);
+        const col = backIdx % 5;
+        px = (col - 2) * 2.15;
+        pz = -2.25 - row * 1.45;
+      }
+      const isMemberHost = this.hostId === m.id;
+      const label = `${isMemberHost ? '👑 ' : ''}${m.name}`;
+      const sig = `${m.color}|${m.hat}`;
+
+      let entry = this.waitingMemberViews.get(m.id);
+      if (!entry || entry.sig !== sig) {
+        if (entry) {
+          this.lobbyShowcase.remove(entry.pv.root);
+          this.lobbyShowcase.remove(entry.ped);
+          disposeObject3D(entry.pv.root, this.sharedGeos, this.sharedMats);
+          disposeObject3D(entry.ped, this.sharedGeos, this.sharedMats);
+          entry.pv.tagEl.remove();
+        }
+        const ped = new THREE.Mesh(
+          new THREE.CylinderGeometry(1.0, 1.18, 0.34, 28),
+          new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.3, metalness: 0.32 }),
+        );
+        const pedRim = new THREE.Mesh(
+          new THREE.TorusGeometry(1.04, 0.055, 8, 28),
+          new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.5, roughness: 0.25 }),
+        );
+        pedRim.rotation.x = Math.PI / 2;
+        pedRim.position.y = 0.17;
+        ped.add(pedRim);
+        ped.position.set(px, 0.98, pz);
+        ped.receiveShadow = true;
+        ped.castShadow = true;
+        this.lobbyShowcase.add(ped);
+
+        const pv = createPetCharacter3D(
+          { i: m.id, n: label, c: m.color, ht: m.hat, tm: -1 },
+          false,
+          this.lobbyShowcase as unknown as THREE.Scene,
+          this.labelsLayer,
+        );
+        pv.root.position.set(px, 1.15, pz);
+        pv.root.scale.setScalar(1.42);
+        entry = { pv, ped, sig };
+        this.waitingMemberViews.set(m.id, entry);
+      } else {
+        entry.ped.position.set(px, 0.98, pz);
+        entry.pv.root.position.set(px, 1.15, pz);
+        entry.pv.nameEl.textContent = label;
+      }
+    });
   }
 
   startMatch(cfg: { name: string; mode: string; mapId: string; bots: number; colorIdx: number; hatIdx: number; bombSkin: string; fireSkin: string }) {
@@ -704,9 +870,6 @@ export class BomberEngine {
         const fskList: { i: number; s: string }[] = st.fsk || [];
         const domEl = fskList.length > 0 ? normalizeElement(fskList[fskList.length - 1].s) : 'water';
         this.sound.boom(domEl);
-        if (this.phase === 'playing' && !prefersReducedMotion()) {
-          this.shakeMag = Math.min(0.32, Math.max(this.shakeMag, domEl === 'boss' ? 0.3 : 0.16));
-        }
       }
       this.seq.bm = st.bm;
     }
@@ -722,9 +885,6 @@ export class BomberEngine {
       this.sound.countdownGo();
       this.emitPopup('CHIẾN!', 'go', 900);
       this.prevCountdown = 0;
-      for (const pv of this.playerViews.values()) {
-        pv.spawnDropY = 4.2;
-      }
     }
     if (this.phase === 'round_over' && prevPhase !== 'round_over') {
       this.sound.fanfare();
@@ -745,7 +905,7 @@ export class BomberEngine {
       mode: st?.mode === 'team' ? 'team' : (st?.mode === 'boss' ? 'boss' : 'solo'),
       selectedMap: this.selectedMap,
       mapName: st?.mapName || '🌀 Thành Cổ Portal',
-      timeLeft: Math.ceil(st?.t ?? 120),
+      timeLeft: Math.floor(st?.t ?? 0),
       suddenDeath: !!st?.sd,
       suddenIn: Math.ceil(st?.sdIn ?? 45),
       aliveCount: players.filter((p: any) => p.a).length,
@@ -795,8 +955,10 @@ export class BomberEngine {
     this.matFloorB.metalness = cfg.floorMetalness;
     this.matFloorAccent.metalness = themeId === 'ice' ? 0.12 : cfg.floorMetalness;
     this.matPlatform.color.setHex(cfg.platformColor);
-    (this.scene.background as THREE.Color).setHex(cfg.skyColor);
-    (this.scene.fog as THREE.Fog).color.setHex(cfg.fogColor);
+    if (!(this.phase === 'lobby' && !this.hubFreeRoam)) {
+      (this.scene.background as THREE.Color).setHex(cfg.skyColor);
+      (this.scene.fog as THREE.Fog).color.setHex(cfg.fogColor);
+    }
 
     // Paint architectural floor zones using 3 InstancedMeshes (saves ~358 draw calls!)
     this.rebuildFloorInstances(themeId);
@@ -1278,12 +1440,9 @@ export class BomberEngine {
         bv.grp.position.z = THREE.MathUtils.lerp(bv.grp.position.z, tileToWorldZ(b.y / 100), Math.min(1, dt * 18));
         bv.body.position.y = THREE.MathUtils.lerp(bv.body.position.y, (b.z || 0) / 100, Math.min(1, dt * 24));
 
-        // Bouncy Bomber VNG squash-and-stretch (extra bouncy for water/rainbow balloons!)
+        // Keep bombs steady (no bouncy squash-and-stretch); flash emissive when urgent
         const isUrgent = b.f < 0.75;
-        const amp = (bv.skin === 'water' || bv.skin === 'rainbow') ? (isUrgent ? 0.22 : 0.16) : (isUrgent ? 0.18 : 0.11);
-        const freq = isUrgent ? 0.034 : 0.015;
-        const pulse = 1 + amp * Math.sin(now * freq + b.id);
-        bv.sphere.scale.set(pulse, 1 / Math.sqrt(pulse), pulse);
+        bv.sphere.scale.set(1, 1, 1);
 
         // Rotate orbiting rings on ice / lightning / gold bombs
         for (let r = 0; r < bv.rings.length; r++) {
@@ -1375,8 +1534,8 @@ export class BomberEngine {
           pv.root.position.x = THREE.MathUtils.lerp(prevX, tx, lerpA);
           pv.root.position.z = THREE.MathUtils.lerp(prevZ, tz, lerpA);
         }
-        pv.root.visible = !!p.a;
         const hideLobbyTag = this.phase === 'lobby' && !this.hubFreeRoam;
+        pv.root.visible = !!p.a && !hideLobbyTag;
         pv.tagEl.style.display = (p.a && !hideLobbyTag) ? 'flex' : 'none';
 
         if (p.a) {
@@ -1403,11 +1562,7 @@ export class BomberEngine {
             }
           }
 
-          // Sky Drop-In Spawn Animation & Victory Celebration Dance!
-          if (pv.spawnDropY > 0.01) {
-            pv.spawnDropY = Math.max(0, pv.spawnDropY - 14 * dt);
-            if (pv.spawnDropY === 0) this.spawnShockwave(pv.root.position.x, pv.root.position.z, 0xfef08a, 1.8);
-          }
+          // Victory Celebration Dance!
           const isWinnerDance = this.phase === 'round_over' && p.a;
           const danceJump = isWinnerDance ? Math.abs(Math.sin(now * 0.012 + pv.seed)) * 0.55 : 0;
           if (isWinnerDance) {
@@ -1418,9 +1573,9 @@ export class BomberEngine {
             }
           }
 
-          pv.bodyGrp.position.y = pv.spawnDropY + mountLift + danceJump + (moving ? Math.abs(Math.sin(stride)) * 0.14 : Math.sin(now * 0.004 + pv.seed) * 0.025);
-          pv.bodyGrp.rotation.z = moving ? Math.sin(stride) * 0.12 : 0;
-          pv.bodyGrp.rotation.x = moving ? 0.08 : 0;
+          pv.bodyGrp.position.y = mountLift + danceJump;
+          pv.bodyGrp.rotation.z = 0;
+          pv.bodyGrp.rotation.x = moving ? 0.04 : 0;
           pv.footL.position.z = moving ? Math.sin(stride) * 0.15 : 0.04;
           pv.footR.position.z = moving ? -Math.sin(stride) * 0.15 : 0.04;
           pv.armL.rotation.x = isWinnerDance ? -2.2 : (moving ? -Math.sin(stride) * 0.55 : 0);
@@ -1494,50 +1649,108 @@ export class BomberEngine {
       }
 
       const inLobby = this.phase === 'lobby';
-      this.lobbyShowcase.visible = inLobby && !this.hubFreeRoam;
+      const showWaitingStage = inLobby && !this.hubFreeRoam;
+      this.lobbyShowcase.visible = showWaitingStage;
+      this.bomberGroup.visible = !showWaitingStage;
+      this.env3D.setVisible(!showWaitingStage);
+      if (this.wasWaitingStage !== showWaitingStage) {
+        this.wasWaitingStage = showWaitingStage;
+        if (showWaitingStage) {
+          (this.scene.background as THREE.Color).setHex(0x0b1120);
+          (this.scene.fog as THREE.Fog).color.setHex(0x0b1120);
+        } else {
+          const cfg = MAP_THEMES[this.activeThemeId];
+          (this.scene.background as THREE.Color).setHex(cfg.skyColor);
+          (this.scene.fog as THREE.Fog).color.setHex(cfg.fogColor);
+        }
+      }
       const reducedMotion = prefersReducedMotion();
-      if (inLobby && !this.hubFreeRoam) {
+      if (showWaitingStage) {
+        const emoteById = new Map<string, string>();
+        for (const p of st.players || []) {
+          if (p.em) emoteById.set(p.i, p.em);
+        }
+
         if (this.showcasePet) {
-          this.showcasePet.bodyGrp.position.y = reducedMotion ? 0 : Math.abs(Math.sin(now * 0.0045)) * 0.16;
-          this.showcasePet.bodyGrp.rotation.y = reducedMotion ? 0.35 : Math.sin(now * 0.0012) * 0.45 + 0.35;
-          this.showcasePet.armL.rotation.x = reducedMotion ? 0 : -Math.sin(now * 0.007) * 0.45;
-          this.showcasePet.armR.rotation.x = reducedMotion ? 0 : Math.sin(now * 0.007) * 0.45;
-          this.showcasePet.tailGrp.rotation.y = reducedMotion ? 0 : Math.sin(now * 0.012) * 0.5;
+          this.showcasePet.bodyGrp.position.y = 0;
+          this.showcasePet.bodyGrp.rotation.y = reducedMotion ? 0 : Math.sin(now * 0.0007) * 0.12;
+          this.showcasePet.armL.rotation.x = 0;
+          this.showcasePet.armR.rotation.x = 0;
+          this.showcasePet.tailGrp.rotation.y = reducedMotion ? 0 : Math.sin(now * 0.005) * 0.2;
+          const myEm = this.myId ? emoteById.get(this.myId) : '';
+          if (myEm) { this.showcasePet.emEl.textContent = myEm; this.showcasePet.emEl.classList.remove('hidden'); }
+          else this.showcasePet.emEl.classList.add('hidden');
+
+          this.projVec.set(this.showcasePet.root.position.x, this.showcasePet.root.position.y + 2.7, this.showcasePet.root.position.z).project(this.camera);
+          if (this.projVec.z < 1) {
+            const sx = (this.projVec.x * 0.5 + 0.5) * window.innerWidth;
+            const sy = (-this.projVec.y * 0.5 + 0.5) * window.innerHeight;
+            this.showcasePet.tagEl.style.display = 'flex';
+            this.showcasePet.tagEl.style.left = '0px';
+            this.showcasePet.tagEl.style.top = '0px';
+            this.showcasePet.tagEl.style.willChange = 'transform';
+            this.showcasePet.tagEl.style.transform = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, -100%)`;
+          } else {
+            this.showcasePet.tagEl.style.display = 'none';
+          }
+        }
+        // Steady grounded stance + live emotes for all squadmates on the Battle Royale stage!
+        for (const [memberId, { pv }] of this.waitingMemberViews.entries()) {
+          pv.bodyGrp.position.y = 0;
+          pv.bodyGrp.rotation.y = reducedMotion ? 0 : Math.sin(now * 0.0007 + pv.seed) * 0.12;
+          pv.armL.rotation.x = 0;
+          pv.armR.rotation.x = 0;
+          pv.tailGrp.rotation.y = reducedMotion ? 0 : Math.sin(now * 0.005 + pv.seed) * 0.18;
+          const mEm = emoteById.get(memberId);
+          if (mEm) { pv.emEl.textContent = mEm; pv.emEl.classList.remove('hidden'); }
+          else pv.emEl.classList.add('hidden');
+
+          this.projVec.set(pv.root.position.x, pv.root.position.y + 2.3, pv.root.position.z).project(this.camera);
+          if (this.projVec.z < 1) {
+            const sx = (this.projVec.x * 0.5 + 0.5) * window.innerWidth;
+            const sy = (-this.projVec.y * 0.5 + 0.5) * window.innerHeight;
+            pv.tagEl.style.display = 'flex';
+            pv.tagEl.style.left = '0px';
+            pv.tagEl.style.top = '0px';
+            pv.tagEl.style.willChange = 'transform';
+            pv.tagEl.style.transform = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, -100%)`;
+          } else {
+            pv.tagEl.style.display = 'none';
+          }
         }
         if (this.showcaseBomb) {
-          const p = reducedMotion ? 1 : 1 + 0.14 * Math.sin(now * 0.008);
-          this.showcaseBomb.sphere.scale.set(p, 1 / Math.sqrt(p), p);
-          if (!reducedMotion) this.showcaseBomb.body.rotation.y += 1.2 * dt;
+          this.showcaseBomb.sphere.scale.set(1, 1, 1);
+          if (!reducedMotion) this.showcaseBomb.body.rotation.y += 0.65 * dt;
           for (let r = 0; r < this.showcaseBomb.rings.length; r++) {
             if (!reducedMotion) {
-              this.showcaseBomb.rings[r].rotation.z += (r % 2 === 0 ? 2.6 : -3.0) * dt;
+              this.showcaseBomb.rings[r].rotation.z += (r % 2 === 0 ? 1.8 : -2.1) * dt;
             }
           }
           if (this.showcaseBomb.skin === 'rainbow' && this.showcaseBomb.mat) {
             this.showcaseBomb.mat.color.setHSL((now * 0.0008) % 1, 0.9, 0.55);
           }
         }
-        const sway = reducedMotion ? 0 : Math.sin(now * 0.00035) * 2.2;
-        this.camGoalPos.set(-3.2 + sway, 8.8, 12.6);
-        this.camTarget.lerp(new THREE.Vector3(-2.1, 1.5, 0.2), dt * 4);
-      } else if (mePos) {
-        // Clamp camera follow to keep the arena nicely framed even at corner spawns
-        const cx = THREE.MathUtils.clamp(mePos.x * 0.48, -4.2, 4.2);
-        const cz = THREE.MathUtils.clamp(mePos.z * 0.48, -4.2, 4.2);
-        this.camGoalPos.set(cx, 19.8, cz + 9.4);
-        this.camTarget.lerp(new THREE.Vector3(cx * 0.92, 0.2, cz * 0.92), dt * 5);
+        // Steady centered Battle Royale Stage Camera — pulls back smoothly as more squadmates join!
+        const squadCount = this.waitingMemberViews.size;
+        const zoomOut = squadCount === 0 ? 0 : Math.min(5.2, 1.4 + squadCount * 0.55);
+        this.camGoalPos.set(0, 5.4 + zoomOut * 0.38, 11.2 + zoomOut);
+        this.camTarget.lerp(new THREE.Vector3(0, 1.85, -0.4), dt * 4);
       } else {
-        this.camGoalPos.set(0, 26.5, 13.0);
-        this.camTarget.lerp(new THREE.Vector3(0, 0, 0), dt * 3);
+        if (this.showcasePet) this.showcasePet.tagEl.style.display = 'none';
+        for (const { pv } of this.waitingMemberViews.values()) pv.tagEl.style.display = 'none';
+
+        if (mePos) {
+          // Clamp camera follow to keep the arena nicely framed even at corner spawns
+          const cx = THREE.MathUtils.clamp(mePos.x * 0.48, -4.2, 4.2);
+          const cz = THREE.MathUtils.clamp(mePos.z * 0.48, -4.2, 4.2);
+          this.camGoalPos.set(cx, 19.8, cz + 9.4);
+          this.camTarget.lerp(new THREE.Vector3(cx * 0.92, 0.2, cz * 0.92), dt * 5);
+        } else {
+          this.camGoalPos.set(0, 26.5, 13.0);
+          this.camTarget.lerp(new THREE.Vector3(0, 0, 0), dt * 3);
+        }
       }
       this.camera.position.lerp(this.camGoalPos, Math.min(1, dt * 5));
-      if (this.shakeMag > 0.002 && !reducedMotion) {
-        this.camera.position.x += (Math.random() - 0.5) * this.shakeMag;
-        this.camera.position.y += (Math.random() - 0.5) * this.shakeMag * 0.6;
-        this.shakeMag = Math.max(0, this.shakeMag - dt * 1.6);
-      } else {
-        this.shakeMag = 0;
-      }
       this.camera.lookAt(this.camTarget);
     }
 

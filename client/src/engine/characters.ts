@@ -25,7 +25,6 @@ export interface PetView {
   bubbleMesh: THREE.Group;
   mountGrp: THREE.Group;
   mountKind: string;
-  spawnDropY: number;
   wasTrapped: boolean;
   dustT: number;
   tagEl: HTMLDivElement;
@@ -313,7 +312,7 @@ export function createPetCharacter3D(p: any, isMe: boolean, scene: THREE.Scene, 
 
   return {
     root, bodyGrp, headGrp, eyesGrp, earGrp, tailGrp, armL, armR, footL, footR,
-    marker, shieldDome, bubbleMesh: bubbleGrp, mountGrp, mountKind: '', spawnDropY: 0,
+    marker, shieldDome, bubbleMesh: bubbleGrp, mountGrp, mountKind: '',
     wasTrapped: false, dustT: 0, tagEl, emEl, nameEl,
     species, accIdx, team: p.tm, seed: Math.random() * 10,
   };

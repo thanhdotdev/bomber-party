@@ -38,6 +38,12 @@ export class MapEnvironment3D {
     }
   }
 
+  setVisible(v: boolean) {
+    this.root.visible = v;
+    this.water.visible = v;
+    for (const cg of this.clouds) cg.visible = v;
+  }
+
   setMap(mapId: string) {
     if (!mapId || mapId === this.currentMap) return;
     this.currentMap = mapId;

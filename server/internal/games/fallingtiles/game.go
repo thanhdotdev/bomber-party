@@ -970,12 +970,12 @@ func (g *Game) Update(dt float64) bool {
 		if g.boss != nil && !g.boss.alive {
 			g.winnerTeam = 0 // Heroes beat Boss!
 			roundDone = true
-		} else if aliveCount == 0 || g.elapsed >= MaxRoundSeconds {
+		} else if aliveCount == 0 {
 			g.winnerTeam = 1 // Boss wins!
 			roundDone = true
 		}
 	} else if g.gameMode == "team" && total >= 2 {
-		roundDone = g.elapsed >= MaxRoundSeconds || blueAlive == 0 || redAlive == 0
+		roundDone = blueAlive == 0 || redAlive == 0
 		if roundDone {
 			if blueAlive > redAlive {
 				g.winnerTeam = 0
@@ -986,8 +986,7 @@ func (g *Game) Update(dt float64) bool {
 			}
 		}
 	} else {
-		roundDone = g.elapsed >= MaxRoundSeconds ||
-			(total >= 2 && aliveCount <= 1) ||
+		roundDone = (total >= 2 && aliveCount <= 1) ||
 			(total == 1 && aliveCount == 0)
 	}
 
@@ -2296,7 +2295,7 @@ func (g *Game) GetState() any {
 		items = append(items, ItemState{ID: it.id, X: it.gx, Y: it.gy, Type: it.kind})
 	}
 
-	timeLeft := math.Max(0, MaxRoundSeconds-g.elapsed)
+	elapsedSec := math.Round(g.elapsed*10) / 10
 	suddenIn := math.Max(0, SuddenDeathAt-g.elapsed)
 	return GameState{
 		GridSize:     GridSize,
@@ -2315,7 +2314,7 @@ func (g *Game) GetState() any {
 		Dangers:      dangers,
 		Items:        items,
 		KillFeed:     g.killFeed,
-		TimeLeft:     math.Round(timeLeft*10) / 10,
+		TimeLeft:     elapsedSec,
 		BlueAlive:    blueAlive,
 		RedAlive:     redAlive,
 		WinnerTeam:   g.winnerTeam,

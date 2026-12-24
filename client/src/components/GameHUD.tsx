@@ -161,12 +161,15 @@ export const GameHUD: React.FC<HudProps> = ({
         <div className="flex flex-col items-center gap-1.5 min-w-0">
           <div className="flex items-center gap-1.5 sm:gap-2.5 rounded-2xl border-2 border-white/25 bg-slate-950/88 backdrop-blur-xl px-2 sm:px-3.5 py-1.5 shadow-[0_8px_20px_rgba(0,0,0,0.4)]">
             <span className="hidden md:inline text-xs font-extrabold text-sky-200 whitespace-nowrap">{hud.mapName}</span>
-            <span className={`rounded-xl px-2 sm:px-2.5 py-0.5 font-mono text-xs sm:text-sm font-black tracking-wider tabular-nums shadow-inner ${
-              hud.suddenDeath
-                ? 'bg-red-500 text-white animate-pulse'
-                : 'bg-gradient-to-b from-amber-400 to-orange-500 text-slate-950'
-            }`}>
-              {formatClock(hud.timeLeft)}
+            <span
+              title="Thời gian trận đấu (chiến đấu đến người cuối cùng)"
+              className={`rounded-xl px-2 sm:px-2.5 py-0.5 font-mono text-xs sm:text-sm font-black tracking-wider tabular-nums shadow-inner ${
+                hud.suddenDeath
+                  ? 'bg-red-500 text-white animate-pulse'
+                  : 'bg-gradient-to-b from-amber-400 to-orange-500 text-slate-950'
+              }`}
+            >
+              ⏱ {formatClock(hud.timeLeft)}
             </span>
             <span className={`rounded-lg px-1.5 sm:px-2 py-0.5 text-[10px] font-extrabold tracking-wide whitespace-nowrap ${
               hud.mode === 'boss'

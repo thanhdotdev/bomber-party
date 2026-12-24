@@ -26,7 +26,7 @@ const INITIAL_HUD: HudSnapshot = {
   mode: 'solo',
   selectedMap: 'random',
   mapName: '🌀 Thành Cổ Portal',
-  timeLeft: 120,
+  timeLeft: 0,
   suddenDeath: false,
   suddenIn: 45,
   aliveCount: 0,

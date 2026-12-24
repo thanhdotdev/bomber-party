@@ -1,9 +1,33 @@
 [
   {
+    "token": "0774fb62-26da-4a8b-938e-910a9ae98522",
     "name": "PixelHero",
     "wins": 1,
-    "kos": 0,
-    "games": 1,
+    "kos": 1,
+    "games": 4,
     "petIdx": 0
+  },
+  {
+    "name": "PixelHero",
+    "wins": 2,
+    "kos": 0,
+    "games": 3,
+    "petIdx": 0
+  },
+  {
+    "token": "8d272cd5-9458-4ef8-9214-901f197660c4",
+    "name": "SquadMate",
+    "wins": 0,
+    "kos": 0,
+    "games": 2,
+    "petIdx": 0
+  },
+  {
+    "token": "6d37b686-3cf4-4502-9c88-82eb13d74789",
+    "name": "PixelHero",
+    "wins": 1,
+    "kos": 3,
+    "games": 4,
+    "petIdx": 3
   }
 ]
