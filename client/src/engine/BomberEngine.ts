@@ -27,6 +27,45 @@ const HALF_GRID = GRID_SIZE / 2;
 const tileToWorldX = (tx: number) => tx - HALF_GRID;
 const tileToWorldZ = (ty: number) => ty - HALF_GRID;
 
+function getOrCreatePlayerToken(): string {
+  const KEY = 'bomber_party_3d_token_v1';
+  try {
+    let tok = localStorage.getItem(KEY);
+    if (tok && tok.length >= 8) return tok;
+    tok = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    localStorage.setItem(KEY, tok);
+    return tok;
+  } catch (_) {
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
+
+function prefersReducedMotion(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch (_) {
+    return false;
+  }
+}
+
+function disposeObject3D(obj: THREE.Object3D, skipSharedGeos?: Set<THREE.BufferGeometry>, skipSharedMats?: Set<THREE.Material>) {
+  obj.traverse((child: any) => {
+    if (child.geometry && !child.geometry.userData?.shared && (!skipSharedGeos || !skipSharedGeos.has(child.geometry))) {
+      child.geometry.dispose?.();
+    }
+    if (child.material) {
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      for (const m of mats) {
+        if (m && !m.userData?.shared && (!skipSharedMats || !skipSharedMats.has(m))) {
+          m.dispose?.();
+        }
+      }
+    }
+  });
+}
+
 export interface LobbyMember {
   id: string;
   name: string;
@@ -63,10 +102,13 @@ export interface BossHud {
 
 export interface HudSnapshot {
   connected: boolean;
+  reconnecting: boolean;
   myId: string | null;
+  hostId: string;
   roomId: string;
   phase: 'lobby' | 'countdown' | 'playing' | 'round_over';
   mode: 'solo' | 'team' | 'boss';
+  selectedMap: string;
   mapName: string;
   timeLeft: number;
   suddenDeath: boolean;
@@ -87,6 +129,7 @@ export interface HudSnapshot {
     needles: number;
     ko: number;
     maxBombs: number;
+    activeBombs: number;
     fire: number;
     speedLv: number;
     canKick: boolean;
@@ -138,7 +181,16 @@ export class BomberEngine {
   private matDangerPad = new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.34, side: THREE.DoubleSide });
   private matBombShadow = new THREE.MeshBasicMaterial({ map: texBlobShadow, transparent: true, depthWrite: false });
 
-  private floorTiles: { mesh: THREE.Mesh; x: number; y: number }[] = [];
+  private floorGeo = new THREE.BoxGeometry(1, 0.1, 1);
+  private floorInstA: THREE.InstancedMesh;
+  private floorInstB: THREE.InstancedMesh;
+  private floorInstAccent: THREE.InstancedMesh;
+  private dangerGeo = new THREE.PlaneGeometry(0.92, 0.92);
+  private itemBoxGeo = new THREE.BoxGeometry(0.56, 0.56, 0.56);
+  private itemRingGeo = new THREE.RingGeometry(0.3, 0.44, 20);
+  private itemBeamGeo = new THREE.CylinderGeometry(0.28, 0.38, 0.9, 14, 1, true);
+  private sharedGeos: Set<THREE.BufferGeometry>;
+  private sharedMats: Set<THREE.Material>;
   private blockMeshes: (THREE.Group | null)[] = new Array(GRID_SIZE * GRID_SIZE).fill(null);
   private prevGrid: number[] = new Array(GRID_SIZE * GRID_SIZE).fill(0);
   private fireMeshes = new Map<number, { grp: THREE.Group; el: ElementalKind; mask: number; age: number }>();
@@ -165,7 +217,14 @@ export class BomberEngine {
   private suddenGeo = new THREE.BoxGeometry(0.96, 1.1, 0.96);
 
   private ws: WebSocket | null = null;
+  private reconnectTimer: number | null = null;
+  private reconnecting = false;
+  private fatalError = false;
+  private playerToken = getOrCreatePlayerToken();
+  private playerName = 'PixelHero';
   private myId: string | null = null;
+  private hostId = '';
+  private selectedMap = 'random';
   private roomId = '';
   private phase: HudSnapshot['phase'] = 'lobby';
   private countdown = 0;
@@ -178,6 +237,7 @@ export class BomberEngine {
   private hubFreeRoam = false;
   private lastFeatureSig = '';
   private popupSeq = 0;
+  private shakeMag = 0;
 
   private keys: Record<string, boolean> = {};
   private joy = { dx: 0, dy: 0 };
@@ -221,9 +281,10 @@ export class BomberEngine {
     this.camera.position.set(0, 22, 11);
     this.camera.lookAt(0, 0, 0);
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    const isMobile = window.innerWidth < 768;
+    this.renderer = new THREE.WebGLRenderer({ antialias: !isMobile, powerPreference: 'high-performance' });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, isMobile ? 1.25 : 1.5));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -256,7 +317,8 @@ export class BomberEngine {
     const sun = new THREE.DirectionalLight(0xfff7ed, 0.95);
     sun.position.set(14, 24, 16);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
+    const shadowRes = isMobile ? 1024 : 2048;
+    sun.shadow.mapSize.set(shadowRes, shadowRes);
     sun.shadow.camera.near = 2; sun.shadow.camera.far = 75;
     sun.shadow.camera.left = -16; sun.shadow.camera.right = 16;
     sun.shadow.camera.top = 16; sun.shadow.camera.bottom = -16;
@@ -280,16 +342,27 @@ export class BomberEngine {
     platformBase.position.set(0, -0.75, 0); platformBase.receiveShadow = true;
     this.bomberGroup.add(platformBase);
 
-    const floorGeo = new THREE.BoxGeometry(1, 0.1, 1);
-    for (let y = 0; y < GRID_SIZE; y++) {
-      for (let x = 0; x < GRID_SIZE; x++) {
-        const tile = new THREE.Mesh(floorGeo, (x + y) % 2 === 0 ? this.matFloorA : this.matFloorB);
-        tile.position.set(tileToWorldX(x + 0.5), -0.05, tileToWorldZ(y + 0.5));
-        tile.receiveShadow = true;
-        this.bomberGroup.add(tile);
-        this.floorTiles.push({ mesh: tile, x, y });
-      }
-    }
+    this.sharedGeos = new Set<THREE.BufferGeometry>([
+      this.floorGeo, this.dangerGeo, this.itemBoxGeo, this.itemRingGeo, this.itemBeamGeo,
+      this.sparkGeo, this.ringGeoVFX, this.decalGeo, this.debrisGeo,
+      this.wallGeo, this.wallCapGeo, this.crateGeo, this.crateTrimGeo, this.suddenGeo,
+    ]);
+    this.sharedMats = new Set<THREE.Material>([
+      this.matFloorA, this.matFloorB, this.matFloorAccent, this.matPlatform,
+      this.matWall, this.matWallCap, this.matCrate, this.matCrateTrim,
+      this.matSudden, this.matBomb, this.matFireOuter, this.matFireInner,
+      this.matDangerPad, this.matBombShadow,
+    ]);
+
+    const maxTiles = GRID_SIZE * GRID_SIZE;
+    this.floorInstA = new THREE.InstancedMesh(this.floorGeo, this.matFloorA, maxTiles);
+    this.floorInstB = new THREE.InstancedMesh(this.floorGeo, this.matFloorB, maxTiles);
+    this.floorInstAccent = new THREE.InstancedMesh(this.floorGeo, this.matFloorAccent, maxTiles);
+    this.floorInstA.receiveShadow = true;
+    this.floorInstB.receiveShadow = true;
+    this.floorInstAccent.receiveShadow = true;
+    this.bomberGroup.add(this.floorInstA, this.floorInstB, this.floorInstAccent);
+    this.rebuildFloorInstances('classic');
 
     this.boomLight = new THREE.PointLight(0xff7a18, 0, 12, 2);
     this.boomLight.position.set(0, 2.2, 0);
@@ -299,15 +372,50 @@ export class BomberEngine {
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
 
+    let initialName = 'PixelHero';
+    try {
+      const savedName = localStorage.getItem('bomber_party_3d_name_v1');
+      if (savedName && savedName.trim()) initialName = savedName.trim();
+    } catch (_) {}
+    this.playerName = initialName;
+
     const params = new URLSearchParams(window.location.search);
-    this.connectWS((params.get('room') || '').toUpperCase().trim(), 'PixelHero');
+    this.connectWS((params.get('room') || '').toUpperCase().trim(), this.playerName);
     this.rafId = requestAnimationFrame(this.animate);
+  }
+
+  private rebuildFloorInstances(themeId: MapThemeId) {
+    const dummy = new THREE.Object3D();
+    let countA = 0, countB = 0, countAcc = 0;
+    for (let y = 0; y < GRID_SIZE; y++) {
+      for (let x = 0; x < GRID_SIZE; x++) {
+        dummy.position.set(tileToWorldX(x + 0.5), -0.05, tileToWorldZ(y + 0.5));
+        dummy.updateMatrix();
+        if (isFloorAccentTile(themeId, x, y, GRID_SIZE)) {
+          this.floorInstAccent.setMatrixAt(countAcc++, dummy.matrix);
+        } else if ((x + y) % 2 === 0) {
+          this.floorInstA.setMatrixAt(countA++, dummy.matrix);
+        } else {
+          this.floorInstB.setMatrixAt(countB++, dummy.matrix);
+        }
+      }
+    }
+    this.floorInstA.count = countA;
+    this.floorInstB.count = countB;
+    this.floorInstAccent.count = countAcc;
+    this.floorInstA.instanceMatrix.needsUpdate = true;
+    this.floorInstB.instanceMatrix.needsUpdate = true;
+    this.floorInstAccent.instanceMatrix.needsUpdate = true;
   }
 
   dispose() {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
-    this.sound.stopBGM();
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.sound.dispose();
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
@@ -345,7 +453,20 @@ export class BomberEngine {
 
   setJoystick(dx: number, dy: number) { this.joy.dx = dx; this.joy.dy = dy; }
   triggerBomb() { this.sound.unlock(); this.primaryQueued = true; }
-  triggerSecondary() { this.sound.unlock(); this.needleQueued = true; this.throwQueued = true; }
+  triggerSecondary() {
+    this.sound.unlock();
+    const me = (this.state?.players || []).find((p: any) => p.i === this.myId);
+    if (me && me.tr > 0) {
+      this.needleQueued = true;
+    } else {
+      this.throwQueued = true;
+    }
+  }
+  setPlayerName(name: string) {
+    const clean = name.trim() || 'PixelHero';
+    this.playerName = clean;
+    this.sendWS({ type: 'set_name', name: clean });
+  }
   sendEmote(k: string) {
     if (k.startsWith('c')) this.sound.callout();
     this.sendWS({ type: 'input', action: `emote:${k}` });
@@ -358,22 +479,56 @@ export class BomberEngine {
     this.onPopup({ id: this.popupSeq, text, variant, durationMs });
   }
 
-  connectWS(roomCode: string, name: string) {
+  private spawnFloatingText(text: string, worldX: number, worldZ: number) {
+    if (this.disposed) return;
+    this.projVec.set(worldX, 1.9, worldZ).project(this.camera);
+    if (this.projVec.z >= 1) return;
+    const x = (this.projVec.x * 0.5 + 0.5) * window.innerWidth;
+    const y = (-this.projVec.y * 0.5 + 0.5) * window.innerHeight;
+    const el = document.createElement('div');
+    el.textContent = text;
+    el.className = 'fixed pointer-events-none font-display font-bold text-sm sm:text-base text-amber-200 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] whitespace-nowrap z-20';
+    el.style.left = '0px';
+    el.style.top = '0px';
+    el.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)`;
+    el.style.transition = 'transform 850ms cubic-bezier(0.22, 1, 0.36, 1), opacity 850ms ease-out';
+    el.style.opacity = '1';
+    this.labelsLayer.appendChild(el);
+    requestAnimationFrame(() => {
+      el.style.transform = `translate3d(${x}px, ${y - 44}px, 0) translate(-50%, -50%) scale(1.08)`;
+      el.style.opacity = '0';
+    });
+    window.setTimeout(() => el.remove(), 900);
+  }
+
+  connectWS(roomCode: string, name?: string) {
+    if (name && name.trim()) this.playerName = name.trim();
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.fatalError = false;
     if (this.ws) { try { this.ws.onclose = null; this.ws.close(); } catch (_) {} }
     const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
     const host = location.host || 'localhost:8080';
-    const ws = new WebSocket(`${proto}${host}/ws?name=${encodeURIComponent(name || 'PixelHero')}&room=${encodeURIComponent(roomCode)}`);
+    const url = `${proto}${host}/ws?name=${encodeURIComponent(this.playerName || 'PixelHero')}&room=${encodeURIComponent(roomCode)}&token=${encodeURIComponent(this.playerToken)}`;
+    const ws = new WebSocket(url);
     this.ws = ws;
     ws.addEventListener('open', () => {
+      if (this.ws !== ws) return;
       this.connected = true;
+      this.reconnecting = false;
       this.pushHud();
     });
     ws.addEventListener('message', (ev) => {
+      if (this.ws !== ws) return;
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'welcome') {
           this.myId = msg.playerId;
           this.phase = msg.phase || 'lobby';
+          if (msg.hostId) this.hostId = msg.hostId;
+          if (msg.selectedMap) this.selectedMap = msg.selectedMap;
           if (msg.roomId) this.setRoomId(msg.roomId);
           if (msg.members) this.members = msg.members;
           this.pushHud();
@@ -382,19 +537,31 @@ export class BomberEngine {
           this.phase = msg.phase || 'lobby';
           this.countdown = msg.countdown || 0;
           this.state = msg.state;
+          if (msg.hostId !== undefined) this.hostId = msg.hostId;
+          if (msg.selectedMap) this.selectedMap = msg.selectedMap;
           if (msg.roomId) this.setRoomId(msg.roomId);
           if (msg.members) this.members = msg.members;
           this.processStateEvents(prevPhase);
           this.pushHud();
+        } else if (msg.type === 'notice') {
+          this.emitPopup(msg.message, 'default', 2200);
         } else if (msg.type === 'error') {
-          this.emitPopup(msg.message, 'danger', 1800);
+          this.fatalError = true;
+          this.emitPopup(msg.message, 'danger', 2400);
         }
       } catch (err) { console.error('WS parse error:', err); }
     });
     ws.addEventListener('close', () => {
+      if (this.ws !== ws) return;
       this.connected = false;
+      this.reconnecting = !this.fatalError && !this.disposed;
       this.pushHud();
-      if (!this.disposed) setTimeout(() => this.connectWS(this.roomId, name), 1500);
+      if (!this.disposed && !this.fatalError) {
+        this.reconnectTimer = window.setTimeout(() => {
+          this.reconnectTimer = null;
+          this.connectWS(this.roomId, this.playerName);
+        }, 1500);
+      }
     });
   }
 
@@ -447,11 +614,13 @@ export class BomberEngine {
 
     if (this.showcasePet) {
       this.lobbyShowcase.remove(this.showcasePet.root);
+      disposeObject3D(this.showcasePet.root, this.sharedGeos, this.sharedMats);
       this.showcasePet.tagEl.remove();
       this.showcasePet = null;
     }
     if (this.showcaseBomb) {
       this.lobbyShowcase.remove(this.showcaseBomb.grp);
+      disposeObject3D(this.showcaseBomb.grp, this.sharedGeos, this.sharedMats);
       this.showcaseBomb = null;
     }
 
@@ -483,11 +652,12 @@ export class BomberEngine {
   }
 
   startMatch(cfg: { name: string; mode: string; mapId: string; bots: number; colorIdx: number; hatIdx: number; bombSkin: string; fireSkin: string }) {
+    this.playerName = cfg.name.trim() || 'PixelHero';
     this.sound.unlock();
     this.sound.startBGM();
     this.sendWS({
       type: 'configure_and_start',
-      name: cfg.name.trim() || 'PixelHero',
+      name: this.playerName,
       mode: cfg.mode,
       mapId: cfg.mapId,
       count: cfg.bots,
@@ -510,6 +680,10 @@ export class BomberEngine {
       if (me.pm && me.pm !== this.lastMyPickMsg && this.phase === 'playing') {
         this.lastMyPickMsg = me.pm;
         this.emitPopup(me.pm, 'go', 1100);
+        const myView = this.playerViews.get(this.myId || '');
+        if (myView) {
+          this.spawnFloatingText(me.pm, myView.root.position.x, myView.root.position.z);
+        }
       } else if (!me.pm) this.lastMyPickMsg = '';
 
       if (this.phase === 'playing' && this.prevMyAlive && !me.a) {
@@ -530,6 +704,9 @@ export class BomberEngine {
         const fskList: { i: number; s: string }[] = st.fsk || [];
         const domEl = fskList.length > 0 ? normalizeElement(fskList[fskList.length - 1].s) : 'water';
         this.sound.boom(domEl);
+        if (this.phase === 'playing' && !prefersReducedMotion()) {
+          this.shakeMag = Math.min(0.32, Math.max(this.shakeMag, domEl === 'boss' ? 0.3 : 0.16));
+        }
       }
       this.seq.bm = st.bm;
     }
@@ -560,10 +737,13 @@ export class BomberEngine {
     const meRaw = players.find((p: any) => p.i === this.myId);
     this.onHud({
       connected: this.connected,
+      reconnecting: this.reconnecting,
       myId: this.myId,
+      hostId: this.hostId,
       roomId: this.roomId,
       phase: this.phase,
       mode: st?.mode === 'team' ? 'team' : (st?.mode === 'boss' ? 'boss' : 'solo'),
+      selectedMap: this.selectedMap,
       mapName: st?.mapName || '🌀 Thành Cổ Portal',
       timeLeft: Math.ceil(st?.t ?? 120),
       suddenDeath: !!st?.sd,
@@ -584,6 +764,7 @@ export class BomberEngine {
         needles: meRaw.nd || 0,
         ko: meRaw.ko || 0,
         maxBombs: meRaw.mb || 1,
+        activeBombs: meRaw.ab || 0,
         fire: meRaw.fr || 2,
         speedLv: meRaw.sp || 1,
         canKick: !!meRaw.kk,
@@ -617,12 +798,8 @@ export class BomberEngine {
     (this.scene.background as THREE.Color).setHex(cfg.skyColor);
     (this.scene.fog as THREE.Fog).color.setHex(cfg.fogColor);
 
-    // Paint architectural floor zones (roads, ice rink, temple sanctum, cargo hold)!
-    for (const ft of this.floorTiles) {
-      ft.mesh.material = isFloorAccentTile(themeId, ft.x, ft.y, GRID_SIZE)
-        ? this.matFloorAccent
-        : ((ft.x + ft.y) % 2 === 0 ? this.matFloorA : this.matFloorB);
-    }
+    // Paint architectural floor zones using 3 InstancedMeshes (saves ~358 draw calls!)
+    this.rebuildFloorInstances(themeId);
 
     // Force-rebuild all existing walls & crates with the new map's 3D theme!
     this.prevGrid.fill(-1);
@@ -722,7 +899,11 @@ export class BomberEngine {
     const sig = list.map((f) => `${f.x},${f.y},${f.k}`).join('|');
     if (sig === this.lastFeatureSig) return;
     this.lastFeatureSig = sig;
-    while (this.featureGroup.children.length > 0) this.featureGroup.remove(this.featureGroup.children[0]);
+    while (this.featureGroup.children.length > 0) {
+      const ch = this.featureGroup.children[0];
+      this.featureGroup.remove(ch);
+      disposeObject3D(ch, this.sharedGeos, this.sharedMats);
+    }
     this.animatedPortals = [];
 
     const matConv = new THREE.MeshStandardMaterial({ map: texConveyor, roughness: 0.42, metalness: 0.25 });
@@ -817,11 +998,11 @@ export class BomberEngine {
     };
     const col = colors[it.t] || 0xffffff;
     const mat = new THREE.MeshStandardMaterial({ map: getItemTexture(it.t), emissive: col, emissiveIntensity: 0.22, roughness: 0.2, metalness: 0.1 });
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.56, 0.56), mat);
+    const mesh = new THREE.Mesh(this.itemBoxGeo, mat);
     mesh.position.y = 0.55; mesh.castShadow = true;
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.44, 20), new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide, transparent: true, opacity: 0.72 }));
+    const ring = new THREE.Mesh(this.itemRingGeo, new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide, transparent: true, opacity: 0.72 }));
     ring.rotation.x = -Math.PI / 2; ring.position.y = 0.03;
-    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.38, 0.9, 14, 1, true), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.16, side: THREE.DoubleSide }));
+    const beam = new THREE.Mesh(this.itemBeamGeo, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.16, side: THREE.DoubleSide }));
     beam.position.y = 0.45;
     grp.add(mesh, ring, beam);
     grp.position.set(tileToWorldX(it.x + 0.5), 0, tileToWorldZ(it.y + 0.5));
@@ -1077,7 +1258,7 @@ export class BomberEngine {
       const activeDangerSet = new Set<number>(st.dangers || []);
       for (const idx of activeDangerSet) {
         if (!this.dangerMeshes.has(idx)) {
-          const dm = new THREE.Mesh(new THREE.PlaneGeometry(0.92, 0.92), this.matDangerPad);
+          const dm = new THREE.Mesh(this.dangerGeo, this.matDangerPad);
           dm.rotation.x = -Math.PI / 2;
           dm.position.set(tileToWorldX((idx % GRID_SIZE) + 0.5), 0.025, tileToWorldZ(Math.floor(idx / GRID_SIZE) + 0.5));
           this.bomberGroup.add(dm); this.dangerMeshes.set(idx, dm);
@@ -1146,7 +1327,11 @@ export class BomberEngine {
         }
       }
       for (const [id, bv] of this.bombViews.entries()) {
-        if (!seenBombs.has(id)) { this.bomberGroup.remove(bv.grp); this.bombViews.delete(id); }
+        if (!seenBombs.has(id)) {
+          this.bomberGroup.remove(bv.grp);
+          disposeObject3D(bv.grp, this.sharedGeos, this.sharedMats);
+          this.bombViews.delete(id);
+        }
       }
 
       const seenItems = new Set<number>();
@@ -1161,7 +1346,9 @@ export class BomberEngine {
         if (!seenItems.has(id)) {
           this.spawnParticles(iv.grp.position.x, 0.55, iv.grp.position.z, 0xfef08a, 10, 3.8, 0.45, 5, 0.95);
           this.spawnShockwave(iv.grp.position.x, iv.grp.position.z, 0x38bdf8, 2.2);
-          this.bomberGroup.remove(iv.grp); this.itemViews.delete(id);
+          this.bomberGroup.remove(iv.grp);
+          disposeObject3D(iv.grp, this.sharedGeos, this.sharedMats);
+          this.itemViews.delete(id);
         }
       }
 
@@ -1189,7 +1376,8 @@ export class BomberEngine {
           pv.root.position.z = THREE.MathUtils.lerp(prevZ, tz, lerpA);
         }
         pv.root.visible = !!p.a;
-        pv.tagEl.style.display = p.a ? 'flex' : 'none';
+        const hideLobbyTag = this.phase === 'lobby' && !this.hubFreeRoam;
+        pv.tagEl.style.display = (p.a && !hideLobbyTag) ? 'flex' : 'none';
 
         if (p.a) {
           if (p.i === this.myId) mePos = pv.root.position;
@@ -1283,49 +1471,73 @@ export class BomberEngine {
           if (p.em) { pv.emEl.textContent = p.em; pv.emEl.classList.remove('hidden'); }
           else pv.emEl.classList.add('hidden');
 
-          this.projVec.set(pv.root.position.x, 1.65, pv.root.position.z).project(this.camera);
-          if (this.projVec.z < 1) {
-            pv.tagEl.style.left = `${(this.projVec.x * 0.5 + 0.5) * window.innerWidth}px`;
-            pv.tagEl.style.top = `${(-this.projVec.y * 0.5 + 0.5) * window.innerHeight}px`;
-          } else pv.tagEl.style.display = 'none';
+          if (!hideLobbyTag) {
+            this.projVec.set(pv.root.position.x, 1.65, pv.root.position.z).project(this.camera);
+            if (this.projVec.z < 1) {
+              const sx = (this.projVec.x * 0.5 + 0.5) * window.innerWidth;
+              const sy = (-this.projVec.y * 0.5 + 0.5) * window.innerHeight;
+              pv.tagEl.style.left = '0px';
+              pv.tagEl.style.top = '0px';
+              pv.tagEl.style.willChange = 'transform';
+              pv.tagEl.style.transform = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, -100%)`;
+            } else pv.tagEl.style.display = 'none';
+          }
         }
       }
       for (const [id, pv] of this.playerViews.entries()) {
-        if (!seenPlayers.has(id)) { this.scene.remove(pv.root); pv.tagEl.remove(); this.playerViews.delete(id); }
+        if (!seenPlayers.has(id)) {
+          this.scene.remove(pv.root);
+          disposeObject3D(pv.root, this.sharedGeos, this.sharedMats);
+          pv.tagEl.remove();
+          this.playerViews.delete(id);
+        }
       }
 
       const inLobby = this.phase === 'lobby';
       this.lobbyShowcase.visible = inLobby && !this.hubFreeRoam;
+      const reducedMotion = prefersReducedMotion();
       if (inLobby && !this.hubFreeRoam) {
         if (this.showcasePet) {
-          this.showcasePet.bodyGrp.position.y = Math.abs(Math.sin(now * 0.0045)) * 0.16;
-          this.showcasePet.bodyGrp.rotation.y = Math.sin(now * 0.0012) * 0.45 + 0.35;
-          this.showcasePet.armL.rotation.x = -Math.sin(now * 0.007) * 0.45;
-          this.showcasePet.armR.rotation.x = Math.sin(now * 0.007) * 0.45;
-          this.showcasePet.tailGrp.rotation.y = Math.sin(now * 0.012) * 0.5;
+          this.showcasePet.bodyGrp.position.y = reducedMotion ? 0 : Math.abs(Math.sin(now * 0.0045)) * 0.16;
+          this.showcasePet.bodyGrp.rotation.y = reducedMotion ? 0.35 : Math.sin(now * 0.0012) * 0.45 + 0.35;
+          this.showcasePet.armL.rotation.x = reducedMotion ? 0 : -Math.sin(now * 0.007) * 0.45;
+          this.showcasePet.armR.rotation.x = reducedMotion ? 0 : Math.sin(now * 0.007) * 0.45;
+          this.showcasePet.tailGrp.rotation.y = reducedMotion ? 0 : Math.sin(now * 0.012) * 0.5;
         }
         if (this.showcaseBomb) {
-          const p = 1 + 0.14 * Math.sin(now * 0.008);
+          const p = reducedMotion ? 1 : 1 + 0.14 * Math.sin(now * 0.008);
           this.showcaseBomb.sphere.scale.set(p, 1 / Math.sqrt(p), p);
-          this.showcaseBomb.body.rotation.y += 1.2 * dt;
+          if (!reducedMotion) this.showcaseBomb.body.rotation.y += 1.2 * dt;
           for (let r = 0; r < this.showcaseBomb.rings.length; r++) {
-            this.showcaseBomb.rings[r].rotation.z += (r % 2 === 0 ? 2.6 : -3.0) * dt;
+            if (!reducedMotion) {
+              this.showcaseBomb.rings[r].rotation.z += (r % 2 === 0 ? 2.6 : -3.0) * dt;
+            }
           }
           if (this.showcaseBomb.skin === 'rainbow' && this.showcaseBomb.mat) {
             this.showcaseBomb.mat.color.setHSL((now * 0.0008) % 1, 0.9, 0.55);
           }
         }
-        const sway = Math.sin(now * 0.00035) * 2.2;
+        const sway = reducedMotion ? 0 : Math.sin(now * 0.00035) * 2.2;
         this.camGoalPos.set(-3.2 + sway, 8.8, 12.6);
         this.camTarget.lerp(new THREE.Vector3(-2.1, 1.5, 0.2), dt * 4);
       } else if (mePos) {
-        this.camGoalPos.set(mePos.x * 0.62, 19.8, mePos.z * 0.62 + 9.4);
-        this.camTarget.lerp(new THREE.Vector3(mePos.x * 0.58, 0.2, mePos.z * 0.58), dt * 5);
+        // Clamp camera follow to keep the arena nicely framed even at corner spawns
+        const cx = THREE.MathUtils.clamp(mePos.x * 0.48, -4.2, 4.2);
+        const cz = THREE.MathUtils.clamp(mePos.z * 0.48, -4.2, 4.2);
+        this.camGoalPos.set(cx, 19.8, cz + 9.4);
+        this.camTarget.lerp(new THREE.Vector3(cx * 0.92, 0.2, cz * 0.92), dt * 5);
       } else {
         this.camGoalPos.set(0, 26.5, 13.0);
         this.camTarget.lerp(new THREE.Vector3(0, 0, 0), dt * 3);
       }
       this.camera.position.lerp(this.camGoalPos, Math.min(1, dt * 5));
+      if (this.shakeMag > 0.002 && !reducedMotion) {
+        this.camera.position.x += (Math.random() - 0.5) * this.shakeMag;
+        this.camera.position.y += (Math.random() - 0.5) * this.shakeMag * 0.6;
+        this.shakeMag = Math.max(0, this.shakeMag - dt * 1.6);
+      } else {
+        this.shakeMag = 0;
+      }
       this.camera.lookAt(this.camTarget);
     }
 

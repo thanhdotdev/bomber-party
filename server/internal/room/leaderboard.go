@@ -9,6 +9,7 @@ import (
 )
 
 type LeaderboardEntry struct {
+	Token  string `json:"token,omitempty"`
 	Name   string `json:"name"`
 	Wins   int    `json:"wins"`
 	KOs    int    `json:"kos"`
@@ -42,7 +43,11 @@ func (lb *Leaderboard) load() {
 	}
 	for _, e := range list {
 		if e != nil && e.Name != "" {
-			lb.entries[strings.ToLower(e.Name)] = e
+			key := strings.ToLower(e.Name)
+			if e.Token != "" {
+				key = "tok:" + e.Token
+			}
+			lb.entries[key] = e
 		}
 	}
 }
@@ -57,17 +62,21 @@ func (lb *Leaderboard) saveLocked() {
 	}
 }
 
-func (lb *Leaderboard) RecordMatch(name string, petIdx, kos int, won bool) {
+func (lb *Leaderboard) RecordMatch(token, name string, petIdx, kos int, won bool) {
 	clean := strings.TrimSpace(name)
 	if clean == "" {
 		return
 	}
+	cleanTok := strings.TrimSpace(token)
 	key := strings.ToLower(clean)
+	if cleanTok != "" {
+		key = "tok:" + cleanTok
+	}
 	lb.mu.Lock()
 	defer lb.mu.Unlock()
 	e, ok := lb.entries[key]
 	if !ok {
-		e = &LeaderboardEntry{Name: clean}
+		e = &LeaderboardEntry{Token: cleanTok, Name: clean}
 		lb.entries[key] = e
 	}
 	e.Name = clean

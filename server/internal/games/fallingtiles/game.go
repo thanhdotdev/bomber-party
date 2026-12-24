@@ -241,34 +241,35 @@ type playerEntity struct {
 }
 
 type PlayerState struct {
-	ID       string  `json:"i"`
-	Name     string  `json:"n"`
-	Team     int     `json:"tm"` // -1 = FFA, 0 = Blue, 1 = Red
-	X        int     `json:"x"`  // tile coord * 100
-	Y        int     `json:"y"`
-	FX       float64 `json:"fx"`
-	FY       float64 `json:"fy"`
-	Alive    bool    `json:"a"`
-	Trapped  float64 `json:"tr,omitempty"` // >0 = inside water bubble!
-	Needles  int     `json:"nd,omitempty"`
-	InBush   bool    `json:"bu,omitempty"`
-	Color    int     `json:"c"`
-	Hat      int     `json:"ht"`
-	MaxBombs int     `json:"mb"`
-	Fire     int     `json:"fr"`
-	SpeedLv  int     `json:"sp"`
-	CanKick  bool    `json:"kk,omitempty"`
-	CanThrow bool    `json:"th,omitempty"`
-	Shield   bool    `json:"sh,omitempty"`
-	Pierce   bool    `json:"pr,omitempty"`
-	Mount    string  `json:"mt,omitempty"`
-	Invuln   bool    `json:"iv,omitempty"`
-	PickMsg  string  `json:"pm,omitempty"`
-	KO       int     `json:"ko,omitempty"`
-	Emote    string  `json:"em,omitempty"`
-	Wins     int     `json:"w,omitempty"`
-	Streak   int     `json:"st,omitempty"`
-	Champion bool    `json:"ch,omitempty"`
+	ID          string  `json:"i"`
+	Name        string  `json:"n"`
+	Team        int     `json:"tm"` // -1 = FFA, 0 = Blue, 1 = Red
+	X           int     `json:"x"`  // tile coord * 100
+	Y           int     `json:"y"`
+	FX          float64 `json:"fx"`
+	FY          float64 `json:"fy"`
+	Alive       bool    `json:"a"`
+	Trapped     float64 `json:"tr,omitempty"` // >0 = inside water bubble!
+	Needles     int     `json:"nd,omitempty"`
+	InBush      bool    `json:"bu,omitempty"`
+	Color       int     `json:"c"`
+	Hat         int     `json:"ht"`
+	MaxBombs    int     `json:"mb"`
+	ActiveBombs int     `json:"ab,omitempty"`
+	Fire        int     `json:"fr"`
+	SpeedLv     int     `json:"sp"`
+	CanKick     bool    `json:"kk,omitempty"`
+	CanThrow    bool    `json:"th,omitempty"`
+	Shield      bool    `json:"sh,omitempty"`
+	Pierce      bool    `json:"pr,omitempty"`
+	Mount       string  `json:"mt,omitempty"`
+	Invuln      bool    `json:"iv,omitempty"`
+	PickMsg     string  `json:"pm,omitempty"`
+	KO          int     `json:"ko,omitempty"`
+	Emote       string  `json:"em,omitempty"`
+	Wins        int     `json:"w,omitempty"`
+	Streak      int     `json:"st,omitempty"`
+	Champion    bool    `json:"ch,omitempty"`
 }
 
 type BombState struct {
@@ -1273,6 +1274,7 @@ func (g *Game) igniteTile(gx, gy int, ownerID string, ownerTeam int, fireSkin st
 }
 
 type HumanResult struct {
+	ID     string
 	Name   string
 	PetIdx int
 	KO     int
@@ -1284,6 +1286,13 @@ func (g *Game) ActiveMapName() string {
 		return name
 	}
 	return mapNames[MapClassic]
+}
+
+func (g *Game) SelectedMapID() string {
+	if g.selectedMap == "" {
+		return MapRandom
+	}
+	return g.selectedMap
 }
 
 func (g *Game) ActiveMode() string {
@@ -1304,6 +1313,7 @@ func (g *Game) HumanResults() []HumanResult {
 			won = p.alive
 		}
 		out = append(out, HumanResult{
+			ID:     p.id,
 			Name:   p.name,
 			PetIdx: p.colorIdx,
 			KO:     p.kos,
@@ -2155,6 +2165,11 @@ func (g *Game) GetState() any {
 	grid := make(TileGrid, GridSize*GridSize)
 	copy(grid, g.grid[:])
 
+	bombCounts := make(map[string]int, len(g.bombs))
+	for _, b := range g.bombs {
+		bombCounts[b.ownerID]++
+	}
+
 	players := make([]PlayerState, 0, len(g.orderLen()))
 	champName := ""
 	blueAlive, redAlive := 0, 0
@@ -2172,34 +2187,35 @@ func (g *Game) GetState() any {
 			champName = p.name
 		}
 		players = append(players, PlayerState{
-			ID:       p.id,
-			Name:     p.name,
-			Team:     p.team,
-			X:        int(math.Round(p.x * 100)),
-			Y:        int(math.Round(p.y * 100)),
-			FX:       math.Round(p.faceX*100) / 100,
-			FY:       math.Round(p.faceY*100) / 100,
-			Alive:    p.alive,
-			Trapped:  math.Round(p.trappedT*10) / 10,
-			Needles:  p.needles,
-			InBush:   p.inBush,
-			Color:    p.colorIdx,
-			Hat:      p.hatIdx,
-			MaxBombs: p.maxBombs,
-			Fire:     p.fireRange,
-			SpeedLv:  p.speedLevel,
-			CanKick:  p.canKick,
-			CanThrow: p.canThrow,
-			Shield:   p.hasShield,
-			Pierce:   p.pierceBomb,
-			Mount:    p.mount,
-			Invuln:   p.invulnT > 0,
-			PickMsg:  p.lastPickup,
-			KO:       p.kos,
-			Emote:    p.emote,
-			Wins:     g.wins[p.id],
-			Streak:   g.streaks[p.id],
-			Champion: isChamp,
+			ID:          p.id,
+			Name:        p.name,
+			Team:        p.team,
+			X:           int(math.Round(p.x * 100)),
+			Y:           int(math.Round(p.y * 100)),
+			FX:          math.Round(p.faceX*100) / 100,
+			FY:          math.Round(p.faceY*100) / 100,
+			Alive:       p.alive,
+			Trapped:     math.Round(p.trappedT*10) / 10,
+			Needles:     p.needles,
+			InBush:      p.inBush,
+			Color:       p.colorIdx,
+			Hat:         p.hatIdx,
+			MaxBombs:    p.maxBombs,
+			ActiveBombs: bombCounts[p.id],
+			Fire:        p.fireRange,
+			SpeedLv:     p.speedLevel,
+			CanKick:     p.canKick,
+			CanThrow:    p.canThrow,
+			Shield:      p.hasShield,
+			Pierce:      p.pierceBomb,
+			Mount:       p.mount,
+			Invuln:      p.invulnT > 0,
+			PickMsg:     p.lastPickup,
+			KO:          p.kos,
+			Emote:       p.emote,
+			Wins:        g.wins[p.id],
+			Streak:      g.streaks[p.id],
+			Champion:    isChamp,
 		})
 	}
 

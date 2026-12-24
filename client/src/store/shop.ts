@@ -145,7 +145,47 @@ export const SHOP_ITEMS: ShopItem[] = [
     accentColor: '#38bdf8',
   },
 
-  // Rare Accessories (hatIdx 4 & 5)
+  // Default & Rare Accessories (hatIdx 0..5)
+  {
+    id: 'hat_none',
+    category: 'hat',
+    name: 'Không Phụ Kiện',
+    icon: '✨',
+    desc: 'Phong cách tự nhiên, gọn gàng',
+    price: 0,
+    value: 0,
+    previewColor: '#475569',
+  },
+  {
+    id: 'hat_crown',
+    category: 'hat',
+    name: 'Vương Miện Vàng',
+    icon: '👑',
+    desc: 'Vương miện hoàng gia mặc định',
+    price: 0,
+    value: 1,
+    previewColor: '#ca8a04',
+  },
+  {
+    id: 'hat_shades',
+    category: 'hat',
+    name: 'Kính Râm Ngầu',
+    icon: '🕶️',
+    desc: 'Kính râm đen phong cách chất chơi',
+    price: 0,
+    value: 2,
+    previewColor: '#334155',
+  },
+  {
+    id: 'hat_scarf',
+    category: 'hat',
+    name: 'Khăn Choàng Đỏ',
+    icon: '🧣',
+    desc: 'Khăn đỏ năng động ấm áp',
+    price: 0,
+    value: 3,
+    previewColor: '#dc2626',
+  },
   {
     id: 'hat_wings',
     category: 'hat',
@@ -230,5 +270,38 @@ export function loadWallet(): PlayerWallet {
 export function saveWallet(w: PlayerWallet) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(w));
+  } catch (_) {}
+}
+
+export interface PlayerPrefs {
+  name: string;
+  petIdx: number;
+  bgmOn: boolean;
+  sfxOn: boolean;
+}
+
+const PREFS_KEY = 'bomber_party_3d_prefs_v1';
+const NAME_KEY = 'bomber_party_3d_name_v1';
+
+export function loadPrefs(): PlayerPrefs {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      return {
+        name: typeof p.name === 'string' && p.name.trim() ? p.name.slice(0, 14) : 'PixelHero',
+        petIdx: typeof p.petIdx === 'number' ? Math.abs(p.petIdx) % 6 : 0,
+        bgmOn: typeof p.bgmOn === 'boolean' ? p.bgmOn : true,
+        sfxOn: typeof p.sfxOn === 'boolean' ? p.sfxOn : true,
+      };
+    }
+  } catch (_) {}
+  return { name: 'PixelHero', petIdx: 0, bgmOn: true, sfxOn: true };
+}
+
+export function savePrefs(p: PlayerPrefs) {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(p));
+    localStorage.setItem(NAME_KEY, p.name);
   } catch (_) {}
 }

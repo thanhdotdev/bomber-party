@@ -3,8 +3,11 @@ import { texBlobShadow } from './textures';
 
 export const PET_ICONS = ['🐶', '🐱', '🐸', '🐼', '🐥', '🐰'];
 const goldMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35, metalness: 0.35 });
+goldMat.userData.shared = true;
 const shadowMat = new THREE.MeshBasicMaterial({ map: texBlobShadow, transparent: true, depthWrite: false });
+shadowMat.userData.shared = true;
 const shadowGeo = new THREE.PlaneGeometry(1.0, 1.0);
+shadowGeo.userData.shared = true;
 
 export interface PetView {
   root: THREE.Group;

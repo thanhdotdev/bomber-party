@@ -79,6 +79,51 @@ export class SoundEngine {
   bgmStep = 0;
   fastMode = false;
   mapTheme = 'classic';
+  private wasPlayingBeforeHide = false;
+
+  constructor() {
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibility);
+    }
+  }
+
+  private handleVisibility = () => {
+    if (document.visibilityState === 'hidden') {
+      this.wasPlayingBeforeHide = this.bgmTimer !== null;
+      this.stopBGM();
+      if (this.ctx && this.ctx.state === 'running') {
+        this.ctx.suspend().catch(() => {});
+      }
+    } else if (document.visibilityState === 'visible') {
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      if (this.wasPlayingBeforeHide && this.bgmOn) {
+        this.startBGM();
+      }
+      this.wasPlayingBeforeHide = false;
+    }
+  };
+
+  setSFX(on: boolean) {
+    this.sfxOn = on;
+  }
+
+  setBGM(on: boolean) {
+    this.bgmOn = on;
+    if (!on) this.stopBGM();
+  }
+
+  dispose() {
+    this.stopBGM();
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibility);
+    }
+    if (this.ctx) {
+      this.ctx.close().catch(() => {});
+      this.ctx = null;
+    }
+  }
 
   unlock() {
     if (!this.ctx) {

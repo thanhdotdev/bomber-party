@@ -58,12 +58,16 @@ func main() {
 		}
 		roomID := r.URL.Query().Get("room")
 		name := strings.TrimSpace(r.URL.Query().Get("name"))
+		token := strings.TrimSpace(r.URL.Query().Get("token"))
+		if len(token) > 64 {
+			token = token[:64]
+		}
 		playerID := manager.NextPlayerID()
 		if name == "" {
 			name = "Player"
 		}
 		rm := manager.GetOrCreate(roomID)
-		rm.ServeClient(conn, playerID, name)
+		rm.ServeClient(conn, playerID, name, token)
 	})
 
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {

@@ -58,27 +58,32 @@ type LobbyMember struct {
 
 // ServerMessage is the JSON envelope pushed to browser clients.
 type ServerMessage struct {
-	Type      string        `json:"type"`
-	PlayerID  string        `json:"playerId,omitempty"`
-	RoomID    string        `json:"roomId,omitempty"`
-	Phase     string        `json:"phase,omitempty"`
-	Countdown int           `json:"countdown,omitempty"`
-	Message   string        `json:"message,omitempty"`
-	Members   []LobbyMember `json:"members,omitempty"`
-	State     any           `json:"state,omitempty"`
+	Type        string        `json:"type"`
+	PlayerID    string        `json:"playerId,omitempty"`
+	RoomID      string        `json:"roomId,omitempty"`
+	HostID      string        `json:"hostId,omitempty"`
+	Phase       string        `json:"phase,omitempty"`
+	Mode        string        `json:"mode,omitempty"`
+	SelectedMap string        `json:"selectedMap,omitempty"`
+	Countdown   int           `json:"countdown,omitempty"`
+	Message     string        `json:"message,omitempty"`
+	Members     []LobbyMember `json:"members,omitempty"`
+	State       any           `json:"state,omitempty"`
 }
 
 type Client struct {
-	ID   string
-	Name string
-	Room *Room
-	Conn *websocket.Conn
-	Send chan []byte
+	ID    string
+	Name  string
+	Token string
+	Room  *Room
+	Conn  *websocket.Conn
+	Send  chan []byte
 }
 
 type participant struct {
 	ID       string
 	Name     string
+	Token    string
 	IsBot    bool
 	Color    int
 	Hat      int
@@ -100,21 +105,27 @@ type RoomSummary struct {
 	Mode    string `json:"mode"`
 }
 
+const emptyRoomTTL = 60 * time.Second
+
 // Room runs a dedicated 20Hz Bomber Party 3D loop on its own Goroutine.
 type Room struct {
-	ID           string
-	manager      *Manager
-	bomberGame   *fallingtiles.Game
-	phase        string
-	countdown    float64
-	clients      map[string]*Client
-	participants []*participant
-	botSeq       int
-	register     chan *Client
-	unregister   chan *Client
-	inputs       chan games.PlayerInput
-	actions      chan actionEvent
-	stop         chan struct{}
+	ID            string
+	manager       *Manager
+	bomberGame    *fallingtiles.Game
+	phase         string
+	hostID        string
+	countdown     float64
+	emptySince    time.Time
+	clients       map[string]*Client
+	participants  []*participant
+	botSeq        int
+	summaryMu     sync.RWMutex
+	cachedSummary RoomSummary
+	register      chan *Client
+	unregister    chan *Client
+	inputs        chan games.PlayerInput
+	actions       chan actionEvent
+	stop          chan struct{}
 }
 
 func NewRoom(id string, mgr *Manager) *Room {
@@ -123,6 +134,7 @@ func NewRoom(id string, mgr *Manager) *Room {
 		manager:    mgr,
 		bomberGame: fallingtiles.New(),
 		phase:      PhaseLobby,
+		emptySince: time.Now(),
 		clients:    make(map[string]*Client),
 		register:   make(chan *Client, 32),
 		unregister: make(chan *Client, 32),
@@ -130,6 +142,7 @@ func NewRoom(id string, mgr *Manager) *Room {
 		actions:    make(chan actionEvent, 64),
 		stop:       make(chan struct{}),
 	}
+	r.updateSummary()
 	go r.Run()
 	return r
 }
@@ -148,32 +161,54 @@ func (r *Room) Run() {
 				close(c.Send)
 				continue
 			}
+			r.emptySince = time.Time{}
 			r.clients[c.ID] = c
 			r.participants = append(r.participants, &participant{
-				ID: c.ID, Name: c.Name, IsBot: false, Color: len(r.participants) % 6, Hat: 0,
+				ID: c.ID, Name: c.Name, Token: c.Token, IsBot: false, Color: len(r.participants) % 6, Hat: 0,
 			})
-			r.syncLobbyPlayers()
+			if r.hostID == "" {
+				r.hostID = c.ID
+			}
+			if r.phase == PhaseLobby {
+				r.syncLobbyPlayers()
+			}
+			r.updateSummary()
 			r.sendToClient(c, ServerMessage{
-				Type:     "welcome",
-				PlayerID: c.ID,
-				RoomID:   r.ID,
-				Phase:    r.phase,
-				Members:  r.lobbyMembers(),
+				Type:        "welcome",
+				PlayerID:    c.ID,
+				RoomID:      r.ID,
+				HostID:      r.hostID,
+				Phase:       r.phase,
+				Mode:        r.bomberGame.ActiveMode(),
+				SelectedMap: r.bomberGame.SelectedMapID(),
+				Members:     r.lobbyMembers(),
 			})
-			log.Printf("[room:%s] joined: %s (%s) | players=%d", r.ID, c.ID, c.Name, len(r.participants))
+			if r.phase != PhaseLobby {
+				r.sendToClient(c, ServerMessage{
+					Type:    "notice",
+					Message: "👀 Trận đang diễn ra — Bạn đang xem với tư cách Khán giả và sẽ vào ở ván sau!",
+				})
+			}
+			log.Printf("[room:%s] joined: %s (%s) | players=%d | phase=%s", r.ID, c.ID, c.Name, len(r.participants), r.phase)
 
 		case c := <-r.unregister:
 			if _, ok := r.clients[c.ID]; ok {
 				delete(r.clients, c.ID)
 				r.removeParticipant(c.ID)
 				close(c.Send)
+				if r.hostID == c.ID {
+					r.hostID = r.pickNextHost()
+				}
 				if len(r.clients) == 0 {
 					r.clearBots()
 					r.phase = PhaseLobby
+					r.hostID = ""
+					r.emptySince = time.Now()
 				}
 				if r.phase == PhaseLobby {
 					r.syncLobbyPlayers()
 				}
+				r.updateSummary()
 			}
 
 		case inp := <-r.inputs:
@@ -183,8 +218,15 @@ func (r *Room) Run() {
 
 		case act := <-r.actions:
 			r.handleAction(act.client, act.msg)
+			r.updateSummary()
 
 		case <-ticker.C:
+			if len(r.clients) == 0 && !r.emptySince.IsZero() && time.Since(r.emptySince) >= emptyRoomTTL {
+				if r.manager != nil && r.manager.RemoveRoomIfMatch(r.ID, r) {
+					log.Printf("[room:%s] cleaned up idle empty room", r.ID)
+					return
+				}
+			}
 			r.tick()
 			r.broadcastState()
 
@@ -209,6 +251,7 @@ func (r *Room) tick() {
 		if r.bomberGame.Update(TickDT) {
 			r.phase = PhaseRoundOver
 			r.recordLeaderboard()
+			r.updateSummary()
 			log.Printf("[room:%s] Bomber round finished", r.ID)
 		}
 	}
@@ -218,20 +261,35 @@ func (r *Room) recordLeaderboard() {
 	if r.manager == nil || r.manager.Leaderboard == nil {
 		return
 	}
+	tokenByID := make(map[string]string, len(r.participants))
+	for _, pt := range r.participants {
+		if !pt.IsBot {
+			tokenByID[pt.ID] = pt.Token
+		}
+	}
 	results := r.bomberGame.HumanResults()
 	for _, res := range results {
-		r.manager.Leaderboard.RecordMatch(res.Name, res.PetIdx, res.KO, res.Won)
+		r.manager.Leaderboard.RecordMatch(tokenByID[res.ID], res.Name, res.PetIdx, res.KO, res.Won)
 	}
 }
 
-func (r *Room) Summary() RoomSummary {
+func (r *Room) pickNextHost() string {
+	for _, pt := range r.participants {
+		if !pt.IsBot {
+			return pt.ID
+		}
+	}
+	return ""
+}
+
+func (r *Room) updateSummary() {
 	humans := 0
 	for _, pt := range r.participants {
 		if !pt.IsBot {
 			humans++
 		}
 	}
-	return RoomSummary{
+	snap := RoomSummary{
 		ID:      r.ID,
 		Humans:  humans,
 		Total:   len(r.participants),
@@ -239,6 +297,15 @@ func (r *Room) Summary() RoomSummary {
 		MapName: r.bomberGame.ActiveMapName(),
 		Mode:    r.bomberGame.ActiveMode(),
 	}
+	r.summaryMu.Lock()
+	r.cachedSummary = snap
+	r.summaryMu.Unlock()
+}
+
+func (r *Room) Summary() RoomSummary {
+	r.summaryMu.RLock()
+	defer r.summaryMu.RUnlock()
+	return r.cachedSummary
 }
 
 func (r *Room) handleAction(c *Client, msg ClientMessage) {
@@ -273,18 +340,30 @@ func (r *Room) handleAction(c *Client, msg ClientMessage) {
 		r.bomberGame.SetPlayerCosmetic(c.ID, msg.Color, msg.Hat, msg.BombSkin, msg.FireSkin)
 
 	case "set_map":
+		if r.hostID != "" && c.ID != r.hostID {
+			r.sendToClient(c, ServerMessage{Type: "notice", Message: "👑 Chỉ Chủ phòng mới có thể đổi bản đồ!"})
+			return
+		}
 		r.bomberGame.SetMap(msg.MapID)
 		if r.phase == PhaseLobby {
 			r.syncLobbyPlayers()
 		}
 
 	case "set_mode":
+		if r.hostID != "" && c.ID != r.hostID {
+			r.sendToClient(c, ServerMessage{Type: "notice", Message: "👑 Chỉ Chủ phòng mới có thể đổi chế độ chơi!"})
+			return
+		}
 		r.bomberGame.SetMode(msg.Mode)
 		if r.phase == PhaseLobby {
 			r.syncLobbyPlayers()
 		}
 
 	case "configure_and_start":
+		if r.hostID != "" && c.ID != r.hostID {
+			r.sendToClient(c, ServerMessage{Type: "notice", Message: "👑 Chờ Chủ phòng bấm bắt đầu trận!"})
+			return
+		}
 		if msg.Name != "" {
 			clean := strings.TrimSpace(msg.Name)
 			if len([]rune(clean)) > 14 {
@@ -321,27 +400,48 @@ func (r *Room) handleAction(c *Client, msg ClientMessage) {
 		r.startRound()
 
 	case "add_bot":
+		if r.hostID != "" && c.ID != r.hostID {
+			r.sendToClient(c, ServerMessage{Type: "notice", Message: "👑 Chỉ Chủ phòng mới có thể thêm Bot!"})
+			return
+		}
 		count := msg.Count
 		if count <= 0 {
 			count = 1
 		}
+		added := 0
 		for i := 0; i < count && len(r.participants) < MaxPlayers; i++ {
 			r.addOneBot()
+			added++
 		}
 		if r.phase == PhaseLobby {
 			r.syncLobbyPlayers()
+		} else if added > 0 {
+			r.sendToClient(c, ServerMessage{Type: "notice", Message: fmt.Sprintf("🤖 Đã thêm %d Bot — sẽ tham gia ở ván tiếp theo!", added)})
+		} else {
+			r.sendToClient(c, ServerMessage{Type: "notice", Message: "⚠️ Phòng đã đủ tối đa 16 người!"})
 		}
 
 	case "clear_bots":
+		if r.hostID != "" && c.ID != r.hostID {
+			return
+		}
 		r.clearBots()
 		r.phase = PhaseLobby
 		r.syncLobbyPlayers()
 
 	case "back_to_lobby":
+		if r.hostID != "" && c.ID != r.hostID {
+			r.sendToClient(c, ServerMessage{Type: "notice", Message: "👑 Chỉ Chủ phòng mới có thể đưa cả phòng về Sảnh!"})
+			return
+		}
 		r.phase = PhaseLobby
 		r.syncLobbyPlayers()
 
 	case "start_game", "play_again":
+		if r.hostID != "" && c.ID != r.hostID {
+			r.sendToClient(c, ServerMessage{Type: "notice", Message: "👑 Chờ Chủ phòng bắt đầu ván mới!"})
+			return
+		}
 		if len(r.participants) == 0 {
 			return
 		}
@@ -427,11 +527,14 @@ func (r *Room) broadcastState() {
 		}
 	}
 	msg := ServerMessage{
-		Type:      "state",
-		RoomID:    r.ID,
-		Phase:     r.phase,
-		Countdown: cdInt,
-		State:     r.bomberGame.GetState(),
+		Type:        "state",
+		RoomID:      r.ID,
+		HostID:      r.hostID,
+		Phase:       r.phase,
+		Mode:        r.bomberGame.ActiveMode(),
+		SelectedMap: r.bomberGame.SelectedMapID(),
+		Countdown:   cdInt,
+		State:       r.bomberGame.GetState(),
 	}
 	if r.phase == PhaseLobby {
 		msg.Members = r.lobbyMembers()
@@ -448,13 +551,14 @@ func (r *Room) broadcastState() {
 	}
 }
 
-func (r *Room) ServeClient(conn *websocket.Conn, id, name string) {
+func (r *Room) ServeClient(conn *websocket.Conn, id, name, token string) {
 	c := &Client{
-		ID:   id,
-		Name: name,
-		Room: r,
-		Conn: conn,
-		Send: make(chan []byte, 32),
+		ID:    id,
+		Name:  name,
+		Token: token,
+		Room:  r,
+		Conn:  conn,
+		Send:  make(chan []byte, 32),
 	}
 	r.register <- c
 	go c.writePump()
@@ -581,6 +685,16 @@ func (m *Manager) GetOrCreate(roomID string) *Room {
 	r := NewRoom(clean, m)
 	m.rooms[clean] = r
 	return r
+}
+
+func (m *Manager) RemoveRoomIfMatch(id string, target *Room) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if cur, ok := m.rooms[id]; ok && cur == target {
+		delete(m.rooms, id)
+		return true
+	}
+	return false
 }
 
 func (m *Manager) NextPlayerID() string {
