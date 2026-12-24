@@ -1,0 +1,534 @@
+package room
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"math/rand"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"pixel-party/internal/games"
+	"pixel-party/internal/games/fallingtiles"
+)
+
+const (
+	MaxPlayers = 16
+	TickPeriod = 50 * time.Millisecond // 20 ticks/s (dt = 0.05s)
+	TickDT     = 0.05
+	writeWait  = 5 * time.Second
+	pongWait   = 30 * time.Second
+	pingPeriod = 15 * time.Second
+)
+
+const (
+	PhaseLobby     = "lobby"
+	PhaseCountdown = "countdown"
+	PhasePlaying   = "playing"
+	PhaseRoundOver = "round_over"
+)
+
+// ClientMessage is the JSON command sent by browser clients.
+type ClientMessage struct {
+	Type     string  `json:"type"`
+	DirX     float64 `json:"dirX,omitempty"`
+	DirY     float64 `json:"dirY,omitempty"`
+	Action   string  `json:"action,omitempty"`
+	Name     string  `json:"name,omitempty"`
+	Count    int     `json:"count,omitempty"`
+	MapID    string  `json:"mapId,omitempty"`
+	Mode     string  `json:"mode,omitempty"`
+	Color    int     `json:"color,omitempty"`
+	Hat      int     `json:"hat,omitempty"`
+	BombSkin string  `json:"bombSkin,omitempty"`
+	FireSkin string  `json:"fireSkin,omitempty"`
+}
+
+// LobbyMember is shown in the room waiting list so friends see who joined.
+type LobbyMember struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	IsBot bool   `json:"isBot"`
+	Color int    `json:"color"`
+	Hat   int    `json:"hat"`
+}
+
+// ServerMessage is the JSON envelope pushed to browser clients.
+type ServerMessage struct {
+	Type      string        `json:"type"`
+	PlayerID  string        `json:"playerId,omitempty"`
+	RoomID    string        `json:"roomId,omitempty"`
+	Phase     string        `json:"phase,omitempty"`
+	Countdown int           `json:"countdown,omitempty"`
+	Message   string        `json:"message,omitempty"`
+	Members   []LobbyMember `json:"members,omitempty"`
+	State     any           `json:"state,omitempty"`
+}
+
+type Client struct {
+	ID   string
+	Name string
+	Room *Room
+	Conn *websocket.Conn
+	Send chan []byte
+}
+
+type participant struct {
+	ID       string
+	Name     string
+	IsBot    bool
+	Color    int
+	Hat      int
+	BombSkin string
+	FireSkin string
+}
+
+type actionEvent struct {
+	client *Client
+	msg    ClientMessage
+}
+
+// Room runs a dedicated 20Hz Bomber Party 3D loop on its own Goroutine.
+type Room struct {
+	ID           string
+	bomberGame   *fallingtiles.Game
+	phase        string
+	countdown    float64
+	clients      map[string]*Client
+	participants []*participant
+	botSeq       int
+	register     chan *Client
+	unregister   chan *Client
+	inputs       chan games.PlayerInput
+	actions      chan actionEvent
+	stop         chan struct{}
+}
+
+func NewRoom(id string) *Room {
+	r := &Room{
+		ID:         id,
+		bomberGame: fallingtiles.New(),
+		phase:      PhaseLobby,
+		clients:    make(map[string]*Client),
+		register:   make(chan *Client, 32),
+		unregister: make(chan *Client, 32),
+		inputs:     make(chan games.PlayerInput, 256),
+		actions:    make(chan actionEvent, 64),
+		stop:       make(chan struct{}),
+	}
+	go r.Run()
+	return r
+}
+
+func (r *Room) Run() {
+	ticker := time.NewTicker(TickPeriod)
+	defer ticker.Stop()
+
+	log.Printf("[room:%s] started dedicated Bomber 3D goroutine (20 ticks/s)", r.ID)
+
+	for {
+		select {
+		case c := <-r.register:
+			if len(r.participants) >= MaxPlayers {
+				r.sendToClient(c, ServerMessage{Type: "error", Message: "Phòng đã đầy (tối đa 16 người)"})
+				close(c.Send)
+				continue
+			}
+			r.clients[c.ID] = c
+			r.participants = append(r.participants, &participant{
+				ID: c.ID, Name: c.Name, IsBot: false, Color: len(r.participants) % 6, Hat: 0,
+			})
+			r.syncLobbyPlayers()
+			r.sendToClient(c, ServerMessage{
+				Type:     "welcome",
+				PlayerID: c.ID,
+				RoomID:   r.ID,
+				Phase:    r.phase,
+				Members:  r.lobbyMembers(),
+			})
+			log.Printf("[room:%s] joined: %s (%s) | players=%d", r.ID, c.ID, c.Name, len(r.participants))
+
+		case c := <-r.unregister:
+			if _, ok := r.clients[c.ID]; ok {
+				delete(r.clients, c.ID)
+				r.removeParticipant(c.ID)
+				close(c.Send)
+				if len(r.clients) == 0 {
+					r.clearBots()
+					r.phase = PhaseLobby
+				}
+				if r.phase == PhaseLobby {
+					r.syncLobbyPlayers()
+				}
+			}
+
+		case inp := <-r.inputs:
+			if r.phase == PhasePlaying || strings.HasPrefix(inp.Action, "emote:") {
+				r.bomberGame.HandleInput(inp)
+			}
+
+		case act := <-r.actions:
+			r.handleAction(act.client, act.msg)
+
+		case <-ticker.C:
+			r.tick()
+			r.broadcastState()
+
+		case <-r.stop:
+			return
+		}
+	}
+}
+
+func (r *Room) tick() {
+	switch r.phase {
+	case PhaseCountdown:
+		r.countdown -= TickDT
+		if r.countdown <= 0 {
+			r.countdown = 0
+			r.phase = PhasePlaying
+		}
+	case PhasePlaying:
+		if r.bomberGame.Update(TickDT) {
+			r.phase = PhaseRoundOver
+			log.Printf("[room:%s] Bomber round finished", r.ID)
+		}
+	}
+}
+
+func (r *Room) handleAction(c *Client, msg ClientMessage) {
+	switch msg.Type {
+	case "set_name":
+		clean := strings.TrimSpace(msg.Name)
+		if clean == "" {
+			return
+		}
+		if len([]rune(clean)) > 14 {
+			clean = string([]rune(clean)[:14])
+		}
+		c.Name = clean
+		for _, p := range r.participants {
+			if p.ID == c.ID {
+				p.Name = clean
+				break
+			}
+		}
+		r.bomberGame.SetPlayerMeta(c.ID, clean, false)
+
+	case "set_cosmetic":
+		for _, p := range r.participants {
+			if p.ID == c.ID {
+				p.Color = msg.Color
+				p.Hat = msg.Hat
+				p.BombSkin = msg.BombSkin
+				p.FireSkin = msg.FireSkin
+				break
+			}
+		}
+		r.bomberGame.SetPlayerCosmetic(c.ID, msg.Color, msg.Hat, msg.BombSkin, msg.FireSkin)
+
+	case "set_map":
+		r.bomberGame.SetMap(msg.MapID)
+		if r.phase == PhaseLobby {
+			r.syncLobbyPlayers()
+		}
+
+	case "set_mode":
+		r.bomberGame.SetMode(msg.Mode)
+		if r.phase == PhaseLobby {
+			r.syncLobbyPlayers()
+		}
+
+	case "configure_and_start":
+		if msg.Name != "" {
+			clean := strings.TrimSpace(msg.Name)
+			if len([]rune(clean)) > 14 {
+				clean = string([]rune(clean)[:14])
+			}
+			c.Name = clean
+			for _, p := range r.participants {
+				if p.ID == c.ID {
+					p.Name = clean
+					p.Color = msg.Color
+					p.Hat = msg.Hat
+					p.BombSkin = msg.BombSkin
+					p.FireSkin = msg.FireSkin
+					break
+				}
+			}
+			r.bomberGame.SetPlayerMeta(c.ID, clean, false)
+		}
+		r.bomberGame.SetPlayerCosmetic(c.ID, msg.Color, msg.Hat, msg.BombSkin, msg.FireSkin)
+		if msg.MapID != "" {
+			r.bomberGame.SetMap(msg.MapID)
+		}
+		if msg.Mode != "" {
+			r.bomberGame.SetMode(msg.Mode)
+		}
+		r.clearBots()
+		targetBots := msg.Count
+		if targetBots < 0 {
+			targetBots = 0
+		}
+		for i := 0; i < targetBots && len(r.participants) < MaxPlayers; i++ {
+			r.addOneBot()
+		}
+		r.startRound()
+
+	case "add_bot":
+		count := msg.Count
+		if count <= 0 {
+			count = 1
+		}
+		for i := 0; i < count && len(r.participants) < MaxPlayers; i++ {
+			r.addOneBot()
+		}
+		if r.phase == PhaseLobby {
+			r.syncLobbyPlayers()
+		}
+
+	case "clear_bots":
+		r.clearBots()
+		r.phase = PhaseLobby
+		r.syncLobbyPlayers()
+
+	case "back_to_lobby":
+		r.phase = PhaseLobby
+		r.syncLobbyPlayers()
+
+	case "start_game", "play_again":
+		if len(r.participants) == 0 {
+			return
+		}
+		r.startRound()
+	}
+}
+
+func (r *Room) addOneBot() {
+	r.botSeq++
+	botID := fmt.Sprintf("bot-%d", r.botSeq)
+	botName := fmt.Sprintf("Bot %d", r.botSeq)
+	r.participants = append(r.participants, &participant{
+		ID: botID, Name: botName, IsBot: true, Color: r.botSeq % 6, Hat: r.botSeq % 4,
+	})
+}
+
+func (r *Room) clearBots() {
+	kept := r.participants[:0]
+	for _, p := range r.participants {
+		if !p.IsBot {
+			kept = append(kept, p)
+		}
+	}
+	r.participants = kept
+	r.botSeq = 0
+}
+
+func (r *Room) removeParticipant(id string) {
+	for i, p := range r.participants {
+		if p.ID == id {
+			r.participants = append(r.participants[:i], r.participants[i+1:]...)
+			return
+		}
+	}
+}
+
+func (r *Room) lobbyMembers() []LobbyMember {
+	out := make([]LobbyMember, 0, len(r.participants))
+	for _, p := range r.participants {
+		out = append(out, LobbyMember{
+			ID: p.ID, Name: p.Name, IsBot: p.IsBot, Color: p.Color, Hat: p.Hat,
+		})
+	}
+	return out
+}
+
+func (r *Room) syncLobbyPlayers() {
+	ids := make([]string, 0, len(r.participants))
+	for _, p := range r.participants {
+		r.bomberGame.SetPlayerMeta(p.ID, p.Name, p.IsBot)
+		r.bomberGame.SetPlayerCosmetic(p.ID, p.Color, p.Hat, p.BombSkin, p.FireSkin)
+		ids = append(ids, p.ID)
+	}
+	r.bomberGame.Init(ids)
+}
+
+func (r *Room) startRound() {
+	r.syncLobbyPlayers()
+	r.phase = PhaseCountdown
+	r.countdown = 3.0
+}
+
+func (r *Room) sendToClient(c *Client, msg ServerMessage) {
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	select {
+	case c.Send <- data:
+	default:
+	}
+}
+
+func (r *Room) broadcastState() {
+	if len(r.clients) == 0 {
+		return
+	}
+	cdInt := 0
+	if r.phase == PhaseCountdown {
+		cdInt = int(r.countdown) + 1
+		if cdInt > 3 {
+			cdInt = 3
+		}
+	}
+	msg := ServerMessage{
+		Type:      "state",
+		RoomID:    r.ID,
+		Phase:     r.phase,
+		Countdown: cdInt,
+		State:     r.bomberGame.GetState(),
+	}
+	if r.phase == PhaseLobby {
+		msg.Members = r.lobbyMembers()
+	}
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	for _, c := range r.clients {
+		select {
+		case c.Send <- data:
+		default:
+		}
+	}
+}
+
+func (r *Room) ServeClient(conn *websocket.Conn, id, name string) {
+	c := &Client{
+		ID:   id,
+		Name: name,
+		Room: r,
+		Conn: conn,
+		Send: make(chan []byte, 32),
+	}
+	r.register <- c
+	go c.writePump()
+	go c.readPump()
+}
+
+func (c *Client) readPump() {
+	defer func() {
+		c.Room.unregister <- c
+		_ = c.Conn.Close()
+	}()
+	c.Conn.SetReadLimit(4096)
+	_ = c.Conn.SetReadDeadline(time.Now().Add(pongWait))
+	c.Conn.SetPongHandler(func(string) error {
+		return c.Conn.SetReadDeadline(time.Now().Add(pongWait))
+	})
+
+	for {
+		_, raw, err := c.Conn.ReadMessage()
+		if err != nil {
+			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseNormalClosure) {
+				log.Printf("[client:%s] read error: %v", c.ID, err)
+			}
+			return
+		}
+		var msg ClientMessage
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			continue
+		}
+		if msg.Type == "input" {
+			c.Room.inputs <- games.PlayerInput{
+				PlayerID: c.ID,
+				DirX:     msg.DirX,
+				DirY:     msg.DirY,
+				Action:   msg.Action,
+			}
+		} else {
+			c.Room.actions <- actionEvent{client: c, msg: msg}
+		}
+	}
+}
+
+func (c *Client) writePump() {
+	ticker := time.NewTicker(pingPeriod)
+	defer func() {
+		ticker.Stop()
+		_ = c.Conn.Close()
+	}()
+	for {
+		select {
+		case msg, ok := <-c.Send:
+			_ = c.Conn.SetWriteDeadline(time.Now().Add(writeWait))
+			if !ok {
+				_ = c.Conn.WriteMessage(websocket.CloseMessage, []byte{})
+				return
+			}
+			if err := c.Conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+				return
+			}
+		case <-ticker.C:
+			_ = c.Conn.SetWriteDeadline(time.Now().Add(writeWait))
+			if err := c.Conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				return
+			}
+		}
+	}
+}
+
+type Manager struct {
+	mu    sync.RWMutex
+	rooms map[string]*Room
+	seq   int
+	rng   *rand.Rand
+}
+
+func NewManager() *Manager {
+	return &Manager{
+		rooms: make(map[string]*Room),
+		rng:   rand.New(rand.NewSource(time.Now().UnixNano())),
+	}
+}
+
+func (m *Manager) genCode() string {
+	const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	for {
+		b := make([]byte, 4)
+		for i := range b {
+			b[i] = chars[m.rng.Intn(len(chars))]
+		}
+		code := string(b)
+		if _, exists := m.rooms[code]; !exists {
+			return code
+		}
+	}
+}
+
+func (m *Manager) GetOrCreate(roomID string) *Room {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	clean := strings.ToUpper(strings.TrimSpace(roomID))
+	if clean == "" || clean == "NEW" {
+		clean = m.genCode()
+	} else if len(clean) > 8 {
+		clean = clean[:8]
+	}
+	if r, ok := m.rooms[clean]; ok {
+		return r
+	}
+	r := NewRoom(clean)
+	m.rooms[clean] = r
+	return r
+}
+
+func (m *Manager) NextPlayerID() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.seq++
+	return fmt.Sprintf("p%d", m.seq)
+}
